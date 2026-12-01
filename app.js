@@ -5,7 +5,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // App Version Configuration & GitHub Dynamic Tag Fetcher
-const APP_VERSION = 'v2.1.4';
+const APP_VERSION = 'v2.1.12';
 
 async function loadAppVersion() {
   const versionEl = document.getElementById('app-version');
@@ -287,7 +287,7 @@ function initCalendar() {
     allDayText: 'All-day',
     slotDuration: '00:15:00',
     slotLabelInterval: '01:00:00',
-    slotEventOverlap: true,
+    slotEventOverlap: false,
     eventOverlap: true,
     headerToolbar: {
       left: 'prev,next today',
@@ -320,10 +320,10 @@ function initCalendar() {
       handleCalendarEventDragStart(info);
     },
     eventDragStop: function (info) {
-      handleCalendarEventDragStop(info);
+      handleCalendarEventDragRelease(info);
     },
     eventDrop: function (info) {
-      // eventDrop is handled by eventDragStop now
+      handleCalendarEventDragStop(info);
     }
   });
   calendar.render();
@@ -405,10 +405,16 @@ function handleCalendarEventDragStart(info) {
   if (!lesson) { calendarDragOriginalOrder = null; return; }
   const date = lesson.date ? String(lesson.date).split('T').at(0) : '';
   const time = formatTimeForInput(lesson.startTime) || '00:00';
-  const ids = getSameSlotIds(date, time).sort((a, b) => {
-    const la = lessonsData.find(l => String(l.id) === a);
-    const lb = lessonsData.find(l => String(l.id) === b);
-    return getLessonSortOrder(la) - getLessonSortOrder(lb);
+  const movedId = String(info.event.id);
+  const lefts = new Map();
+  getSameSlotIds(date, time).forEach(id => {
+    const el = id === movedId && info.el ? info.el : document.querySelector(`.fc-event[data-lesson-id="${CSS.escape(id)}"]`);
+    lefts.set(id, el ? el.getBoundingClientRect().left : null);
+  });
+  // Visible left-to-right order, since lessons with equal sortOrder are laid out by FullCalendar's own tiebreak.
+  const ids = [...lefts.keys()].sort((a, b) => {
+    if (lefts.get(a) !== null && lefts.get(b) !== null && lefts.get(a) !== lefts.get(b)) return lefts.get(a) - lefts.get(b);
+    return getLessonSortOrder(lessonsData.find(l => String(l.id) === a)) - getLessonSortOrder(lessonsData.find(l => String(l.id) === b));
   });
   calendarDragOriginalOrder = { date, time, ids };
 
@@ -481,13 +487,44 @@ function teardownCalendarDragIndicator() {
 // Extracts the drop details synchronously (FullCalendar's info.event may become
 // stale once other queued moves rebuild the calendar) and queues the actual
 // reorder/save so overlapping drags can't race and clobber each other's writes.
+let calendarPendingRelease = null;
+
+// eventDragStop always fires (with the pointer position) but eventDrop only fires when the
+// date/time changed, so a same-slot reorder is applied here if no eventDrop follows.
+function handleCalendarEventDragRelease(info) {
+  teardownCalendarDragIndicator();
+
+  const dropX = info.jsEvent && typeof info.jsEvent.clientX === 'number'
+    ? info.jsEvent.clientX
+    : (info.jsEvent && info.jsEvent.changedTouches && info.jsEvent.changedTouches[0] ? info.jsEvent.changedTouches[0].clientX : null);
+  const release = { movedId: String(info.event.id), dropX, dropped: false };
+  calendarPendingRelease = release;
+
+  setTimeout(() => {
+    if (calendarPendingRelease === release) calendarPendingRelease = null;
+    const priorOrder = calendarDragOriginalOrder;
+    if (release.dropped || !priorOrder) return;
+    calendarDragOriginalOrder = null;
+    enqueueLessonMutation(() => applyCalendarEventMove({
+      movedId: release.movedId,
+      newDate: priorOrder.date,
+      newStartTime: priorOrder.time,
+      newEndTime: formatTimeForInput((lessonsData.find(l => String(l.id) === release.movedId) || {}).endTime),
+      dropX: release.dropX,
+      priorOrder
+    }));
+  }, 0);
+}
+
 function handleCalendarEventDragStop(info) {
   teardownCalendarDragIndicator();
 
   const movedId = String(info.event.id);
-  const dropX = info.jsEvent && typeof info.jsEvent.clientX === 'number'
-    ? info.jsEvent.clientX
-    : (info.jsEvent && info.jsEvent.changedTouches && info.jsEvent.changedTouches[0] ? info.jsEvent.changedTouches[0].clientX : null);
+  let dropX = null;
+  if (calendarPendingRelease && calendarPendingRelease.movedId === movedId) {
+    calendarPendingRelease.dropped = true;
+    dropX = calendarPendingRelease.dropX;
+  }
   const newDate = info.event.startStr.split('T').at(0);
   const newStartTime = formatTimeForInput(info.event.startStr.split('T').at(1));
   const newEndTime = formatTimeForInput(info.event.endStr ? info.event.endStr.split('T').at(1) : '') || newStartTime;
@@ -794,7 +831,6 @@ function renderSameTimeReorderList() {
   }
 
   const html = sameTimeLessons.map((lesson, idx) => {
-    // Use lesson.grade which is the Grade/Student ID
     const gradeStudent = getGradeStudentById(lesson.grade) || gradeStudents.find(g => g.name === 'General');
     const bgColor = gradeStudent?.bg || '#f1f5f9';
     const borderColor = gradeStudent?.border || '#cbd5e1';
@@ -1177,6 +1213,36 @@ function renderObjectivesBadges() {
   }
 }
 
+async function generateClassroomSummary() {
+  commitPendingInputs();
+  const title = document.getElementById('lesson-title').value.trim();
+  const lines = [];
+  if (title) lines.push(title, '');
+  if (currentObjectives.length) {
+    lines.push('Objectives:');
+    currentObjectives.forEach(o => lines.push(`- ${o}`));
+    lines.push('');
+  }
+  lines.push('Steps:');
+  if (currentProcedure.length === 0) lines.push('(No steps added)');
+  currentProcedure.forEach((s, i) => lines.push(`${i + 1}. ${s.text}`));
+
+  const text = lines.join('\n');
+  const box = document.getElementById('classroom-summary-box');
+  const area = document.getElementById('classroom-summary-text');
+  const status = document.getElementById('classroom-summary-status');
+  area.value = text;
+  box.classList.remove('hidden');
+  try {
+    await navigator.clipboard.writeText(text);
+    status.innerText = 'Copied to clipboard.';
+  } catch (err) {
+    area.select();
+    status.innerText = 'Select and copy the text above.';
+  }
+}
+window.generateClassroomSummary = generateClassroomSummary;
+
 function removeObjectiveItem(idx) {
   currentObjectives.splice(idx, 1);
   renderObjectivesBadges();
@@ -1533,6 +1599,7 @@ function openModalForNewPlan(startIso, endIso, isAllDay = false) {
   }
 
   document.getElementById('modal-title').innerText = 'New Lesson Plan';
+  document.getElementById('classroom-summary-box').classList.add('hidden');
   document.getElementById('lesson-form').reset();
   document.getElementById('lesson-id').value = 'lp_' + Date.now();
   document.getElementById('lesson-date').value = dateStr;
@@ -1573,6 +1640,7 @@ function openModalForNewPlan(startIso, endIso, isAllDay = false) {
 
 function openModalForEdit(lesson) {
   document.getElementById('modal-title').innerText = 'Edit Lesson Plan';
+  document.getElementById('classroom-summary-box').classList.add('hidden');
 
   let dateStr = '';
   if (lesson.date) {
@@ -1680,11 +1748,14 @@ function renderAssessmentsGrid() {
     const assessList = parseListField(lesson.assessment);
     if (assessList.length === 0) return;
 
+    const gradeColor = getGradeColor(lesson.grade);
+    const gradeStudent = getGradeStudentById(lesson.grade);
+
     html += `
       <div class="p-5 md:p-6 bg-slate-50 border border-slate-200 rounded-lg shadow-sm">
         <div class="flex items-center justify-between mb-2 pb-1 border-b border-slate-200">
           <span class="min-w-0 pr-2 font-bold text-slate-800 text-xl md:text-2xl">${escapeHtml(lesson.subject || 'General')}</span>
-          <span class="shrink-0 text-base md:text-lg font-semibold text-slate-600 bg-white px-2 py-0.5 rounded border border-slate-200">${escapeHtml(lesson.grade || '')}</span>
+          <span class="shrink-0 text-base md:text-lg font-semibold text-white px-2 py-0.5 rounded border" style="background-color: ${gradeColor.bg}; border-color: ${gradeColor.border};">${escapeHtml(gradeStudent ? gradeStudent.name : (lesson.grade || ''))}</span>
         </div>
         <div class="text-lg md:text-xl font-semibold text-indigo-700 mb-3">${escapeHtml(lesson.title || 'Untitled')}</div>
         <ul class="list-disc list-inside text-lg md:text-2xl text-slate-700 space-y-2">
@@ -2263,7 +2334,7 @@ function renderSpecialNotesRow() {
           title="Click to manage notes for ${dateStr}">
         <div class="flex flex-wrap gap-1 items-center justify-center min-h-[28px]">
           ${notes.length > 0
-        ? notes.map(n => `<span class="px-1.5 py-0.5 bg-amber-100 text-amber-800 border border-amber-300 rounded font-semibold text-[11px] shadow-sm">\${escapeHtml(n)}</span>`).join('')
+        ? notes.map(n => `<span class="px-1.5 py-0.5 bg-amber-100 text-amber-800 border border-amber-300 rounded font-semibold text-[11px] shadow-sm">${escapeHtml(n)}</span>`).join('')
         : `<span class="text-slate-300 group-hover:text-indigo-600 text-[11px] font-normal">+ Add note</span>`
       }
         </div>

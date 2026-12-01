@@ -9,13 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.12] - 2026-12-01
+
 ### Added
 - **Bulk Section Clearing**: In the lesson editor, select items to remove or clear all objectives, assessments, materials and links, or procedure steps.
+- **Grade/Student Management**: Add and manage local grade/student names and colors. Grade names are stored with lessons, and names already used in lessons are discovered on each browser.
+- **Outside-Hours Warning**: The editor warns when a lesson is scheduled outside school hours, with an option to schedule it anyway.
 
 ### Improved
 - **Bulk Clear Selection Layout**: Items and checkboxes now appear in aligned, single-column lists.
 - **Bulk Clearing**: Clear selected items or all items without a separate confirmation; save the lesson to keep the changes.
 - **Lesson Editor Position**: The editor and procedure list return to the top when opening or switching lessons.
+- **Lesson Reordering**: Improved same-time lesson reorder controls and local calendar updates.
+
+### Fixed
+- **Grade Data Safety**: Loading lessons no longer rewrites their grades using browser-local identifiers.
+
+## [2.1.11] - 2026-10-27
+
+### Improved
+- **Daily Assignments Grid Layout**: Expanded the grid to three columns on desktop so all of a day's assignments typically fit without scrolling.
+- **Grade Color-Coding in Assignments Grid**: The grade/student badge on each Daily Assignments card now uses the same color as the lesson's events on the calendar.
+- **Larger Assignments Window**: Enlarged the Daily Assignments modal to nearly fill the screen (99vw × 98vh) to further reduce scrolling.
+
+## [2.1.10] - 2026-10-18
+
+### Fixed
+- **Calendar Text Wrapping**: Lessons in the same timeslot now display side by side instead of overlapping, so each lesson's text wraps within its own visible box rather than running behind the next lesson.
+
+## [2.1.9] - 2026-10-18
+
+### Fixed
+- **Same-Timeslot Reordering on Calendar**: Dragging a lesson left/right among lessons in the same timeslot now reorders them and saves the new order. Previously only moves to a different date/time were handled, and the drop position was ignored.
+
+### Added
+- **Classroom Summary**: New button below the Learning Objectives in the lesson modal that generates a copy-ready text block (title, objectives, and numbered procedure steps) for pasting into the Google Classroom stream. The text is copied to the clipboard automatically and shown in a box for manual copying if needed.
+
+## [2.1.8] - 2026-10-11
+
+### Fixed
+- **Notes Character Escaping**: Fixed an errant backslash escape character in daily special notes rendering to ensure notes display cleanly without stray slashes.
 
 ## [2.1.7] - 2026-09-28
 
