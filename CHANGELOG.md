@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Bulk Section Clearing**: In the lesson editor, select items to remove or clear all objectives, assessments, materials and links, or procedure steps.
+
+### Improved
+- **Bulk Clear Selection Layout**: Items and checkboxes now appear in aligned, single-column lists.
+- **Bulk Clearing**: Clear selected items or all items without a separate confirmation; save the lesson to keep the changes.
+- **Lesson Editor Position**: The editor and procedure list return to the top when opening or switching lessons.
+
 ## [2.1.7] - 2026-09-28
 
 ### Fixed

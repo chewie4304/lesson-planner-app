@@ -30,6 +30,7 @@ async function loadAppVersion() {
 let calendar;
 let lessonsData = [];
 let specialNotes = JSON.parse(localStorage.getItem('specialNotes') || '{}');
+let gradeStudents = JSON.parse(localStorage.getItem('gradeStudents') || '[]');
 let activeNoteDate = null;
 let confirmCallback = null;
 let selectedDupDates = [];
@@ -37,6 +38,7 @@ let miniCalCurrentDate = new Date();
 let currentEditingLessonId = null;
 let draggedSameTimeIndex = null;
 let currentAssessGridDate = new Date().toISOString().split('T')[0];
+let selectedGradeStudentId = null;
 
 // Reactive Form Items State
 let currentObjectives = [];
@@ -48,101 +50,207 @@ let currentProcedure = [];
 // Inline Edit & Drag State Tracker
 let editingState = { type: null, idx: null };
 let draggedStepIndex = null;
+let clearSelections = {};
 
-// Dedicated Color Palette for Custom Grade Levels
-const GRADE_COLORS = {
-  '6': { bg: '#059669', border: '#047857' }, // 6th Grade - Emerald Green
-  '7': { bg: '#2563eb', border: '#1d4ed8' }, // 7th Grade - Royal Blue
-  '8': { bg: '#7c3aed', border: '#6d28d9' }, // 8th Grade - Purple
-  '7a': { bg: '#0891b2', border: '#0e7490' }, // 7A - Cyan/Teal
-  'alg': { bg: '#db2777', border: '#be185d' }, // Algebra - Pink/Magenta
-  '678': { bg: '#d97706', border: '#b45309' }  // 678 Combined - Amber/Orange
+// Initialize default Grade/Student if not present
+function initializeGradeStudents() {
+  if (!gradeStudents.length) {
+    gradeStudents = [
+      { id: 'general', name: 'General', bg: '#4f46e5', border: '#4338ca' }
+    ];
+    saveGradeStudents();
+  }
+}
+
+function saveGradeStudents() {
+  localStorage.setItem('gradeStudents', JSON.stringify(gradeStudents));
+}
+
+function getGradeStudentById(id) {
+  if (!id) return gradeStudents.find(g => g.id === 'general') || gradeStudents[0];
+  return gradeStudents.find(g => g.id === id || g.name === id || g.name === getFriendlyGradeName(id));
+}
+
+function getGradeColorById(id) {
+  const gs = getGradeStudentById(id);
+  return gs ? { bg: gs.bg, border: gs.border } : { bg: '#4f46e5', border: '#4338ca' };
+}
+
+// Legacy color mapping for migration
+const LEGACY_GRADE_COLORS = {
+  '6': { bg: '#059669', border: '#047857' },
+  '7': { bg: '#2563eb', border: '#1d4ed8' },
+  '8': { bg: '#7c3aed', border: '#6d28d9' },
+  '7a': { bg: '#0891b2', border: '#0e7490' },
+  'alg': { bg: '#db2777', border: '#be185d' },
+  '678': { bg: '#d97706', border: '#b45309' }
 };
 
-const GRADE_PALETTE_FALLBACK = [
-  { bg: '#4f46e5', border: '#4338ca' },
-  { bg: '#ea580c', border: '#c2410c' },
-  { bg: '#0284c7', border: '#0369a1' }
-];
+// Friendly name mapping for migration
+const GRADE_NAME_MAPPING = {
+  '6': '6th Grade',
+  '7': '7th Grade',
+  '8': '8th Grade',
+  '678': '678 Combined',
+  '7a': '7A',
+  'alg': 'Algebra'
+};
 
-function getGradeColor(grade) {
-  if (!grade) return { bg: '#4f46e5', border: '#4338ca' };
-  const key = String(grade).trim().toLowerCase();
+function getFriendlyGradeName(gradeName) {
+  const key = String(gradeName).trim().toLowerCase();
+  return GRADE_NAME_MAPPING[key] || gradeName;
+}
 
-  if (GRADE_COLORS[key]) {
-    return GRADE_COLORS[key];
+function getLegacyColor(gradeName) {
+  if (!gradeName) return { bg: '#4f46e5', border: '#4338ca' };
+  const key = String(gradeName).trim().toLowerCase();
+  
+  if (LEGACY_GRADE_COLORS[key]) {
+    return LEGACY_GRADE_COLORS[key];
   }
-
-  const keys = Object.keys(GRADE_COLORS).sort((a, b) => b.length - a.length);
+  
+  const keys = Object.keys(LEGACY_GRADE_COLORS).sort((a, b) => b.length - a.length);
   for (const k of keys) {
-    if (key.includes(k)) return GRADE_COLORS[k];
+    if (key.includes(k)) return LEGACY_GRADE_COLORS[k];
   }
-
+  
+  // Hash-based color for unknown grades
   let hash = 0;
   for (let i = 0; i < key.length; i++) {
     hash = key.charCodeAt(i) + ((hash << 5) - hash);
   }
-  return GRADE_PALETTE_FALLBACK[Math.abs(hash) % GRADE_PALETTE_FALLBACK.length];
+  const palette = [
+    { bg: '#4f46e5', border: '#4338ca' },
+    { bg: '#ea580c', border: '#c2410c' },
+    { bg: '#0284c7', border: '#0369a1' }
+  ];
+  return palette[Math.abs(hash) % palette.length];
 }
 
-// Render interactive color swatches in #grade-color-palette
-function renderGradeColorPalette() {
-  const paletteContainer = document.getElementById('grade-color-palette');
-  if (!paletteContainer) return;
+function discoverGradesFromLessons(lessons) {
+  let changed = false;
+  for (const lesson of lessons) {
+    const grade = lesson.grade;
+    if (!grade || getGradeStudentById(grade)) continue;
+    const color = getLegacyColor(grade);
+    gradeStudents.push({
+      id: 'gs_' + Date.now() + '_' + Math.random().toString(36).slice(2),
+      name: getFriendlyGradeName(grade),
+      bg: color.bg,
+      border: color.border
+    });
+    changed = true;
+  }
+  if (changed) saveGradeStudents();
+}
 
-  const swatches = [
-    { key: '6', label: '6th Grade', bg: '#059669' },
-    { key: '7', label: '7th Grade', bg: '#2563eb' },
-    { key: '8', label: '8th Grade', bg: '#7c3aed' },
-    { key: '7a', label: '7A', bg: '#0891b2' },
-    { key: 'alg', label: 'Algebra', bg: '#db2777' },
-    { key: '678', label: '678 Combined', bg: '#d97706' }
-  ];
+function getGradeColor(grade) {
+  // First try to get by ID (new system)
+  if (grade) {
+    const gs = getGradeStudentById(grade);
+    if (gs) return { bg: gs.bg, border: gs.border };
+  }
+  // Fallback to default
+  return { bg: '#4f46e5', border: '#4338ca' };
+}
 
-  paletteContainer.innerHTML = swatches.map(s => `
-    <button type="button" 
-            onclick="selectGradeColor('${s.label}', '${s.bg}')"
-            class="w-5 h-5 rounded-full border-2 border-white shadow-sm hover:scale-110 transition-transform focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
-            style="background-color: ${s.bg};"
-            title="${s.label}">
-    </button>
+function renderGradeDropdown(selectedGrade) {
+  const select = document.getElementById('lesson-grade');
+  if (!select) return;
+  
+  const currentValue = selectedGrade === undefined ? select.value : selectedGrade;
+  
+  // Sort grades: General first, then alphabetically
+  const sorted = [...gradeStudents].sort((a, b) => {
+    if (a.id === 'general') return -1;
+    if (b.id === 'general') return 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  });
+  
+  select.innerHTML = '<option value="">Select Grade/Student...</option>' + 
+    sorted.map(gs => `<option value="${escapeHtml(gs.id === 'general' ? 'general' : gs.name)}">${escapeHtml(gs.name)}</option>`).join('');
+  
+  if (currentValue && !Array.from(select.options).some(option => option.value === currentValue)) {
+    const existing = getGradeStudentById(currentValue);
+    const option = document.createElement('option');
+    option.value = currentValue;
+    option.textContent = existing ? existing.name : currentValue;
+    select.appendChild(option);
+  }
+  select.value = currentValue;
+}
+
+function updateGradeColorDisplay() {
+  const select = document.getElementById('lesson-grade');
+  const colorDiv = document.getElementById('selected-grade-color');
+  if (!select || !colorDiv) return;
+  
+  const gsId = select.value;
+  const color = getGradeColor(gsId);
+  colorDiv.style.backgroundColor = color.bg;
+}
+
+function renderGradeList() {
+  const container = document.getElementById('grade-list-container');
+  if (!container) return;
+  
+  container.innerHTML = gradeStudents.map(gs => `
+    <div class="flex items-center gap-2 p-2 bg-slate-50 rounded border border-slate-200">
+      <div class="w-6 h-6 rounded-full border-2" style="background-color: ${gs.bg}; border-color: ${gs.border};"></div>
+      <span class="flex-1 text-sm font-medium text-slate-700">${escapeHtml(gs.name)}</span>
+      ${gs.id !== 'general' ? `
+        <button type="button" onclick="deleteGradeStudent('${gs.id}')"
+          class="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded transition-colors">Delete</button>
+      ` : ''}
+    </div>
   `).join('');
 }
 
-function selectGradeColor(gradeName, bgHex) {
-  const gradeInput = document.getElementById('lesson-grade');
-  const labelEl = document.getElementById('selected-color-label');
-  if (gradeInput) gradeInput.value = gradeName;
-  if (labelEl) {
-    labelEl.innerText = gradeName;
-    labelEl.style.color = bgHex;
-  }
-}
-
-function updateGradeColorLabel() {
-  const gradeInput = document.getElementById('lesson-grade');
-  const labelEl = document.getElementById('selected-color-label');
-  if (!gradeInput || !labelEl) return;
-
-  const val = gradeInput.value.trim();
-  if (!val) {
-    labelEl.innerText = 'Default';
-    labelEl.style.color = '#94a3b8';
+function deleteGradeStudent(id) {
+  if (id === 'general') {
+    alert('Cannot delete the General Grade/Student.');
     return;
   }
-
-  const activeColor = getGradeColor(val);
-  labelEl.innerText = val;
-  labelEl.style.color = activeColor.bg;
+  
+  if (!confirm(`Delete "${gradeStudents.find(g => g.id === id)?.name}"?`)) return;
+  
+  gradeStudents = gradeStudents.filter(g => g.id !== id);
+  saveGradeStudents();
+  renderGradeList();
+  renderGradeDropdown();
+  updateGradeColorDisplay();
 }
 
-window.selectGradeColor = selectGradeColor;
-window.updateGradeColorLabel = updateGradeColorLabel;
-window.renderGradeColorPalette = renderGradeColorPalette;
+function addGradeStudent() {
+  const name = document.getElementById('new-grade-name').value.trim();
+  const color = document.getElementById('new-grade-color').value;
+  
+  if (!name) {
+    alert('Please enter a name for the Grade/Student.');
+    return;
+  }
+  if (gradeStudents.some(gs => gs.name.toLowerCase() === name.toLowerCase())) {
+    alert('A grade or student with that name already exists.');
+    return;
+  }
+  
+  const id = 'gs_' + Date.now();
+  gradeStudents.push({ id, name, bg: color, border: color });
+  saveGradeStudents();
+  
+  document.getElementById('new-grade-name').value = '';
+  document.getElementById('new-grade-color').value = '#4f46e5';
+  document.getElementById('new-grade-preview').style.backgroundColor = '#4f46e5';
+  
+  renderGradeList();
+  renderGradeDropdown();
+}
+
+window.deleteGradeStudent = deleteGradeStudent;
 
 document.addEventListener('DOMContentLoaded', () => {
-  loadAppVersion(); // <--- Add this line here
-
+  loadAppVersion();
+  initializeGradeStudents();
   if (typeof FullCalendar === 'undefined') {
     updateStatus('Error: FullCalendar failed to load.', true);
     return;
@@ -212,10 +320,10 @@ function initCalendar() {
       handleCalendarEventDragStart(info);
     },
     eventDragStop: function (info) {
-      teardownCalendarDragIndicator();
+      handleCalendarEventDragStop(info);
     },
     eventDrop: function (info) {
-      handleCalendarEventDragStop(info);
+      // eventDrop is handled by eventDragStop now
     }
   });
   calendar.render();
@@ -229,6 +337,7 @@ async function loadLessons() {
     const { data, error } = await supabaseClient.from('lessons').select('*');
     if (error) throw error;
     lessonsData = data || [];
+    discoverGradesFromLessons(lessonsData);
     renderEventsOnCalendar();
     updateStatus('All changes synced');
   } catch (error) {
@@ -249,7 +358,8 @@ function renderEventsOnCalendar() {
     const startIso = `${dateStr}T${startTime}:00`;
     const endIso = `${dateStr}T${endTime}:00`;
 
-    const color = getGradeColor(lesson.grade);
+    const gradeId = lesson.grade || 'general';
+    const color = getGradeColor(gradeId);
 
     return {
       id: String(lesson.id),
@@ -464,7 +574,13 @@ async function applyCalendarEventMove({ movedId, newDate, newStartTime, newEndTi
 
     payloads.forEach(updated => {
       const idx = lessonsData.findIndex(l => String(l.id) === String(updated.id));
-      if (idx !== -1) lessonsData[idx] = updated;
+      if (idx !== -1) {
+        // Preserve original lesson structure, only update materials and time fields
+        lessonsData[idx].materials = updated.materials;
+        lessonsData[idx].date = updated.date;
+        lessonsData[idx].startTime = updated.startTime;
+        lessonsData[idx].endTime = updated.endTime;
+      }
     });
 
     updateStatus('Saving lesson order...');
@@ -671,38 +787,137 @@ function renderSameTimeReorderList() {
   if (!container) return;
 
   const sameTimeLessons = getSameTimeLessons();
+  
   if (sameTimeLessons.length <= 1) {
     container.innerHTML = `<p class="text-xs text-slate-400 italic py-1">No other lessons scheduled at this exact time.</p>`;
     return;
   }
 
-  container.innerHTML = sameTimeLessons.map((lesson, idx) => `
-    <div draggable="true"
-         ondragstart="handleSameTimeDragStart(event, ${idx})"
-         ondragover="handleSameTimeDragOver(event)"
-         ondrop="handleSameTimeDrop(event, ${idx})"
-         ondragend="handleSameTimeDragEnd(event)"
-         class="flex items-center gap-2 p-1.5 bg-slate-50 border border-slate-200 rounded text-xs cursor-grab active:cursor-grabbing hover:border-indigo-300 ${String(lesson.id) === String(currentEditingLessonId) ? 'ring-1 ring-indigo-500 bg-indigo-50/50' : ''}">
-      <span class="text-slate-400 font-bold select-none">⠿</span>
-      <span class="font-medium text-slate-700 truncate flex-1">${escapeHtml(lesson.title || 'Untitled')}</span>
-      <span class="text-[10px] text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">${escapeHtml(lesson.grade || 'Gen')}</span>
+  const html = sameTimeLessons.map((lesson, idx) => {
+    // Use lesson.grade which is the Grade/Student ID
+    const gradeStudent = getGradeStudentById(lesson.grade) || gradeStudents.find(g => g.name === 'General');
+    const bgColor = gradeStudent?.bg || '#f1f5f9';
+    const borderColor = gradeStudent?.border || '#cbd5e1';
+    const gradeName = gradeStudent?.name || 'General';
+    
+    return `
+    <div class="same-time-lesson-item flex items-center justify-center p-2 bg-slate-50 border border-slate-200 rounded text-xs cursor-grab active:cursor-grabbing hover:border-indigo-300 ${String(lesson.id) === String(currentEditingLessonId) ? 'ring-1 ring-indigo-500 bg-indigo-50/50' : ''}" data-index="${idx}">
+      <span class="text-slate-400 font-bold select-none mr-2">⠿</span>
+      <span class="text-sm font-medium px-3 py-1.5 rounded border" style="background-color: ${bgColor}; border-color: ${borderColor}; color: #1e293b;">${escapeHtml(gradeName)}</span>
     </div>
-  `).join('');
+  `;
+  }).join('');
+  
+  container.innerHTML = html;
+  
+  // Attach drag listeners to all items
+  document.querySelectorAll('.same-time-lesson-item').forEach(item => {
+    item.draggable = true;
+    item.addEventListener('dragstart', (e) => {
+      const idx = parseInt(item.dataset.index);
+      draggedSameTimeIndex = idx;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/html', item.innerHTML);
+      item.style.opacity = '0.5';
+    });
+    
+    item.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      item.style.borderColor = '#4f46e5';
+    });
+    
+    item.addEventListener('dragleave', (e) => {
+      item.style.borderColor = '';
+    });
+    
+    item.addEventListener('drop', async (e) => {
+      const targetIdx = parseInt(item.dataset.index);
+      e.preventDefault();
+      e.stopPropagation();
+      item.style.borderColor = '';
+      
+      if (draggedSameTimeIndex === null || draggedSameTimeIndex === targetIdx) {
+        return;
+      }
+
+      const group = getSameTimeLessons();
+      const [moved] = group.splice(draggedSameTimeIndex, 1);
+      group.splice(targetIdx, 0, moved);
+
+      // Prepare database payloads storing sortOrder safely inside materials
+      const payloads = group.map((lesson, index) => {
+        const mat = parseMaterialsField(lesson.materials);
+        mat.sortOrder = index + 1;
+
+        return {
+          id: String(lesson.id),
+          title: lesson.title || '',
+          subject: lesson.subject || '',
+          grade: lesson.grade || '',
+          date: lesson.date ? String(lesson.date).split('T').at(0) : '',
+          startTime: formatTimeForInput(lesson.startTime),
+          endTime: formatTimeForInput(lesson.endTime),
+          objectives: parseListField(lesson.objectives),
+          procedure: parseProcedureField(lesson.procedure),
+          assessment: parseListField(lesson.assessment),
+          materials: mat,
+          status: lesson.status || 'Scheduled'
+        };
+      });
+
+      draggedSameTimeIndex = null;
+
+      // 1. Update local app memory state FIRST - preserve original lesson structure, just update materials
+      payloads.forEach(updated => {
+        const idx = lessonsData.findIndex(l => String(l.id) === String(updated.id));
+        if (idx !== -1) {
+          lessonsData[idx].materials = updated.materials;
+        }
+      });
+
+      // 2. Re-render UI views with the updated order
+      renderSameTimeReorderList();
+      updateModalNavControls();
+      renderEventsOnCalendar();
+
+      // 3. Persist to Supabase
+      updateStatus('Saving lesson order...');
+      try {
+        const { error } = await enqueueLessonMutation(() => supabaseClient.from('lessons').upsert(payloads));
+        if (error) throw error;
+        updateStatus('Lesson order saved');
+      } catch (err) {
+        console.error('Reorder error:', err);
+        updateStatus('Error saving lesson order', true);
+      }
+    });
+    
+    item.addEventListener('dragend', (e) => {
+      item.style.opacity = '1';
+      item.style.borderColor = '';
+      draggedSameTimeIndex = null;
+    });
+  });
 }
 
 function handleSameTimeDragStart(e, idx) {
   draggedSameTimeIndex = idx;
   e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/html', e.currentTarget.innerHTML);
 }
 
 function handleSameTimeDragOver(e) {
   e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
 }
 
 async function handleSameTimeDrop(e, targetIdx) {
   e.preventDefault();
   e.stopPropagation();
-  if (draggedSameTimeIndex === null || draggedSameTimeIndex === targetIdx) return;
+  if (draggedSameTimeIndex === null || draggedSameTimeIndex === targetIdx) {
+    return;
+  }
 
   const group = getSameTimeLessons();
   const [moved] = group.splice(draggedSameTimeIndex, 1);
@@ -731,10 +946,12 @@ async function handleSameTimeDrop(e, targetIdx) {
 
   draggedSameTimeIndex = null;
 
-  // 1. Update local app memory state FIRST
+  // 1. Update local app memory state FIRST - preserve original lesson structure, just update materials
   payloads.forEach(updated => {
     const idx = lessonsData.findIndex(l => String(l.id) === String(updated.id));
-    if (idx !== -1) lessonsData[idx] = updated;
+    if (idx !== -1) {
+      lessonsData[idx].materials = updated.materials;
+    }
   });
 
   // 2. Re-render UI views with the updated order
@@ -764,6 +981,97 @@ window.handleSameTimeDragOver = handleSameTimeDragOver;
 window.handleSameTimeDrop = handleSameTimeDrop;
 window.handleSameTimeDragEnd = handleSameTimeDragEnd;
 window.renderSameTimeReorderList = renderSameTimeReorderList;
+
+function getClearEntries(section) {
+  switch (section) {
+    case 'objectives': return currentObjectives.map((text, idx) => ({ key: `item-${idx}`, text }));
+    case 'assessment': return currentAssessment.map((text, idx) => ({ key: `item-${idx}`, text }));
+    case 'materials': return [
+      ...currentMaterialsText.map((text, idx) => ({ key: `item-${idx}`, text })),
+      ...attachedLinks.map((link, idx) => ({ key: `link-${idx}`, text: `Link: ${link.title}` }))
+    ];
+    case 'procedure': return currentProcedure.map((step, idx) => ({ key: `item-${idx}`, text: step.text }));
+  }
+}
+
+function renderClearSection(section) {
+  const renderers = {
+    objectives: renderObjectivesBadges,
+    assessment: renderAssessmentBadges,
+    materials: renderMaterialsBadges,
+    procedure: renderProcedureChecklist
+  };
+  renderers[section]();
+}
+
+function renderClearControls(section) {
+  const controls = document.getElementById(`${section}-clear-controls`);
+  const selection = clearSelections[section];
+  const state = selection ? `selecting-${selection.size}` : `idle-${getClearEntries(section).length > 0}`;
+  if (controls.dataset.clearState === state) return;
+  controls.dataset.clearState = state;
+  if (!selection) {
+    controls.innerHTML = `<button type="button" onclick="startClearSection('${section}')" ${getClearEntries(section).length ? '' : 'disabled'}
+      class="text-xs font-semibold text-red-600 hover:text-red-800 disabled:text-slate-400 disabled:cursor-not-allowed">Clear...</button>`;
+    return;
+  }
+  controls.innerHTML = `
+    <div class="flex flex-wrap items-center gap-3 text-xs">
+      <span class="text-slate-600">Select items to remove:</span>
+      <button type="button" onclick="clearSection('${section}', false)" ${selection.size ? '' : 'disabled'}
+        class="font-semibold text-red-600 hover:text-red-800 disabled:text-slate-400 disabled:cursor-not-allowed">Clear selected (${selection.size})</button>
+      <button type="button" onclick="clearSection('${section}', true)"
+        class="font-semibold text-red-600 hover:text-red-800">Clear all</button>
+      <button type="button" onclick="cancelClearSection('${section}')"
+        class="font-semibold text-slate-600 hover:text-slate-900">Cancel</button>
+    </div>`;
+}
+
+function renderClearChoices(section, container) {
+  renderClearControls(section);
+  const selection = clearSelections[section];
+  if (!selection) return false;
+  container.innerHTML = getClearEntries(section).map(entry => `
+    <label class="flex w-full items-center gap-2 p-2 bg-slate-50 border border-slate-200 rounded-md text-xs text-slate-800">
+      <input type="checkbox" ${selection.has(entry.key) ? 'checked' : ''}
+        onchange="toggleClearSelection('${section}', '${entry.key}', this.checked)"
+        class="h-4 w-4 flex-shrink-0 rounded border-slate-300 text-red-600">
+      <span class="min-w-0 break-words">${escapeHtml(entry.text)}</span>
+    </label>`).join('');
+  return true;
+}
+
+function startClearSection(section) {
+  clearSelections[section] = new Set();
+  renderClearSection(section);
+}
+
+function cancelClearSection(section) {
+  delete clearSelections[section];
+  renderClearSection(section);
+}
+
+function toggleClearSelection(section, key, checked) {
+  if (checked) clearSelections[section].add(key);
+  else clearSelections[section].delete(key);
+  renderClearControls(section);
+}
+
+function clearSection(section, all) {
+  const selected = clearSelections[section];
+  if (!selected || (!all && !selected.size)) return;
+  const keep = (prefix, idx) => !all && !selected.has(`${prefix}-${idx}`);
+  switch (section) {
+    case 'objectives': currentObjectives = currentObjectives.filter((_, idx) => keep('item', idx)); break;
+    case 'assessment': currentAssessment = currentAssessment.filter((_, idx) => keep('item', idx)); break;
+    case 'materials':
+      currentMaterialsText = currentMaterialsText.filter((_, idx) => keep('item', idx));
+      attachedLinks = attachedLinks.filter((_, idx) => keep('link', idx));
+      break;
+    case 'procedure': currentProcedure = currentProcedure.filter((_, idx) => keep('item', idx)); break;
+  }
+  cancelClearSection(section);
+}
 
 async function navigateLesson(offset) {
   if (!currentEditingLessonId) return;
@@ -836,6 +1144,7 @@ function saveObjectiveEdit(idx, val) {
 
 function renderObjectivesBadges() {
   const container = document.getElementById('objectives-badges-container');
+  if (renderClearChoices('objectives', container)) return;
   if (currentObjectives.length === 0) {
     container.innerHTML = `<span class="text-xs text-slate-400 italic">No objectives added yet.</span>`;
     return;
@@ -894,6 +1203,7 @@ function saveAssessmentEdit(idx, val) {
 
 function renderAssessmentBadges() {
   const container = document.getElementById('assessment-badges-container');
+  if (renderClearChoices('assessment', container)) return;
   if (currentAssessment.length === 0) {
     container.innerHTML = `<span class="text-xs text-slate-400 italic">No assessment methods added yet.</span>`;
     return;
@@ -952,6 +1262,7 @@ function saveMaterialTextEdit(idx, val) {
 
 function renderMaterialsBadges() {
   const container = document.getElementById('materials-badges-container');
+  if (renderClearChoices('materials', container)) return;
   if (currentMaterialsText.length === 0 && attachedLinks.length === 0) {
     container.innerHTML = `<span class="text-xs text-slate-400 italic">No materials or web links added yet.</span>`;
     return;
@@ -1063,6 +1374,8 @@ function renderProcedureChecklist() {
 
   const completedCount = currentProcedure.filter(p => p && p.completed).length;
   countBadge.innerText = `${completedCount}/${currentProcedure.length} completed`;
+
+  if (renderClearChoices('procedure', container)) return;
 
   if (currentProcedure.length === 0) {
     container.innerHTML = `<p class="text-xs text-slate-400 italic py-4 text-center border-2 border-dashed border-slate-200 rounded-lg">No procedure steps added yet. Type a step above and press Enter.</p>`;
@@ -1198,6 +1511,12 @@ function toggleDupDate(dateStr) {
   renderDupDatesList();
 }
 
+function showLessonModal() {
+  document.getElementById('lesson-modal').classList.remove('hidden');
+  document.getElementById('lesson-modal-content').scrollTop = 0;
+  document.getElementById('procedure-checklist-container').scrollTop = 0;
+}
+
 function openModalForNewPlan(startIso, endIso, isAllDay = false) {
   let dateStr = startIso.split('T').at(0);
   let startTimeStr = '09:00';
@@ -1219,6 +1538,7 @@ function openModalForNewPlan(startIso, endIso, isAllDay = false) {
   document.getElementById('lesson-date').value = dateStr;
   document.getElementById('lesson-start').value = startTimeStr;
   document.getElementById('lesson-end').value = endTimeStr;
+  document.getElementById('lesson-grade').value = 'general';
 
   currentObjectives = [];
   currentAssessment = [];
@@ -1226,6 +1546,7 @@ function openModalForNewPlan(startIso, endIso, isAllDay = false) {
   attachedLinks = [];
   currentProcedure = [];
   editingState = { type: null, idx: null };
+  clearSelections = {};
 
   renderObjectivesBadges();
   renderAssessmentBadges();
@@ -1244,13 +1565,10 @@ function openModalForNewPlan(startIso, endIso, isAllDay = false) {
   document.getElementById('duplicate-panel').classList.add('hidden');
   document.getElementById('duplicate-btn').classList.add('hidden');
   document.getElementById('delete-btn').classList.add('hidden');
-  document.getElementById('lesson-modal').classList.remove('hidden');
-  renderGradeColorPalette();
-
-  const gradeInput = document.getElementById('lesson-grade');
-  if (gradeInput) {
-    gradeInput.addEventListener('input', updateGradeColorLabel);
-  }
+  showLessonModal();
+  
+  renderGradeDropdown('general');
+  updateGradeColorDisplay();
 }
 
 function openModalForEdit(lesson) {
@@ -1264,7 +1582,7 @@ function openModalForEdit(lesson) {
   document.getElementById('lesson-id').value = lesson.id;
   document.getElementById('lesson-title').value = lesson.title || '';
   document.getElementById('lesson-subject').value = lesson.subject || '';
-  document.getElementById('lesson-grade').value = lesson.grade || '';
+  document.getElementById('lesson-grade').value = lesson.grade || 'general';
   document.getElementById('lesson-date').value = dateStr;
   document.getElementById('lesson-start').value = formatTimeForInput(lesson.startTime);
   document.getElementById('lesson-end').value = formatTimeForInput(lesson.endTime);
@@ -1278,6 +1596,7 @@ function openModalForEdit(lesson) {
   attachedLinks = parsedMat.links;
 
   editingState = { type: null, idx: null };
+  clearSelections = {};
 
   renderObjectivesBadges();
   renderAssessmentBadges();
@@ -1296,13 +1615,10 @@ function openModalForEdit(lesson) {
   document.getElementById('duplicate-panel').classList.add('hidden');
   document.getElementById('duplicate-btn').classList.remove('hidden');
   document.getElementById('delete-btn').classList.remove('hidden');
-  document.getElementById('lesson-modal').classList.remove('hidden');
-  renderGradeColorPalette();
-
-  const gradeInput = document.getElementById('lesson-grade');
-  if (gradeInput) {
-    gradeInput.addEventListener('input', updateGradeColorLabel);
-  }
+  showLessonModal();
+  
+  renderGradeDropdown(lesson.grade || 'general');
+  updateGradeColorDisplay();
 }
 
 function renderDupDatesList() {
@@ -1402,6 +1718,22 @@ function setupEventListeners() {
 
   document.getElementById('close-modal').onclick = () => modal.classList.add('hidden');
   document.getElementById('cancel-btn').onclick = () => modal.classList.add('hidden');
+
+  // Close same-time reorder panel when clicking outside (document level)
+  document.addEventListener('click', (e) => {
+    const panel = document.getElementById('same-time-reorder-panel');
+    const counter = document.getElementById('lesson-nav-counter');
+    
+    if (panel && !panel.classList.contains('hidden')) {
+      // Close if click is outside both panel and counter button
+      const isClickInPanel = panel.contains(e.target);
+      const isClickOnCounter = counter && counter.contains(e.target);
+      
+      if (!isClickInPanel && !isClickOnCounter) {
+        panel.classList.add('hidden');
+      }
+    }
+  }, true); // Use capture phase to ensure it fires first
 
   // Auto-convert '--' to '–' (en-dash) and '---' to '—' (em-dash) in input fields
   if (modal) {
@@ -1580,6 +1912,10 @@ function setupEventListeners() {
   document.getElementById('duplicate-btn').onclick = () => {
     const panel = document.getElementById('duplicate-panel');
     panel.classList.toggle('hidden');
+    
+    if (!panel.classList.contains('hidden')) {
+      panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   };
 
   // Duplication Logic
@@ -1624,11 +1960,55 @@ function setupEventListeners() {
     }
   };
 
+let pendingSaveEvent = null;
+let pendingSavePayload = null;
+
+  // Grade/Student Management Event Listeners
+  document.getElementById('lesson-grade').addEventListener('change', updateGradeColorDisplay);
+  
+  document.getElementById('grade-manage-btn').onclick = () => {
+    renderGradeList();
+    document.getElementById('grade-manage-modal').classList.remove('hidden');
+  };
+  
+  document.getElementById('grade-manage-close-btn').onclick = () => {
+    document.getElementById('grade-manage-modal').classList.add('hidden');
+  };
+  
+  document.getElementById('new-grade-color').addEventListener('input', (e) => {
+    document.getElementById('new-grade-preview').style.backgroundColor = e.target.value;
+  });
+  
+  document.getElementById('add-grade-btn').onclick = addGradeStudent;
+
   // Save / Save & Close Logic
   form.onsubmit = async (e) => {
     e.preventDefault();
     commitPendingInputs();
 
+    // Validate lesson time is within 7:00 AM to 3:00 PM
+    const startTime = document.getElementById('lesson-start').value;
+    const endTime = document.getElementById('lesson-end').value;
+
+    if (startTime && endTime) {
+      const start = parseInt(startTime.split(':')[0]);
+      const end = parseInt(endTime.split(':')[0]);
+
+      if (start < 7 || end > 15 || (end === 15 && parseInt(endTime.split(':')[1]) > 0)) {
+        // Show custom time warning modal instead of system confirm
+        document.getElementById('time-warning-start').innerText = startTime;
+        document.getElementById('time-warning-end').innerText = endTime;
+        pendingSaveEvent = e;
+        document.getElementById('time-warning-modal').classList.remove('hidden');
+        return; // Don't proceed with save yet
+      }
+    }
+
+    // If time is valid, proceed with save
+    await performSave(e);
+  };
+
+  async function performSave(e) {
     const isSaveAndClose = e.submitter ? e.submitter.id === 'save-close-btn' : true;
     const currentSortOrder = getLessonSortOrder(lessonsData.find(l => String(l.id) === String(document.getElementById('lesson-id').value)) || {});
 
@@ -1665,6 +2045,23 @@ function setupEventListeners() {
     } catch (err) {
       console.error(err);
       updateStatus('Error saving plan', true);
+    }
+  }
+
+  // Time Warning Modal Handlers
+  document.getElementById('time-warning-change-btn').onclick = () => {
+    document.getElementById('time-warning-modal').classList.add('hidden');
+    pendingSaveEvent = null;
+    // Focus on the start time input to encourage user to change it
+    document.getElementById('lesson-start').focus();
+    document.getElementById('lesson-start').select();
+  };
+
+  document.getElementById('time-warning-schedule-btn').onclick = async () => {
+    document.getElementById('time-warning-modal').classList.add('hidden');
+    if (pendingSaveEvent) {
+      await performSave(pendingSaveEvent);
+      pendingSaveEvent = null;
     }
   };
 
