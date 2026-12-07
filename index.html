@@ -113,14 +113,14 @@
 
           <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
             <!-- Grade/Student Field -->
-            <div>
+            <div class="col-span-2 md:col-span-1">
               <label class="block text-xs font-semibold text-slate-700 uppercase tracking-wider">Grade/Student</label>
               <div class="flex gap-1 mt-1">
-                <select id="lesson-grade" class="flex-1 p-2 border rounded-md bg-white text-sm">
+                <select id="lesson-grade" class="flex-1 min-w-0 p-2 border rounded-md bg-white text-sm">
                   <option value="">Select Grade/Student...</option>
                 </select>
                 <button type="button" id="grade-manage-btn"
-                  class="px-2 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 transition-colors" title="Manage Grades/Students">⚙️</button>
+                  class="shrink-0 px-2 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 transition-colors" title="Manage Grades/Students" aria-label="Manage Grades/Students">⚙ Manage</button>
               </div>
               <div id="selected-grade-color" class="mt-2 h-5 rounded-md border-2 border-slate-200" style="background-color: #4f46e5;"></div>
             </div>
@@ -365,7 +365,7 @@
         <button type="button" id="grade-manage-close-btn"
           class="text-slate-400 hover:text-slate-600 text-xl font-bold">&times;</button>
       </div>
-      <p class="text-xs text-slate-500 mb-3">Names on saved lessons are shared. Colors and names not yet used in a lesson are stored in this browser. Names still used by lessons reappear after reloading.</p>
+      <p class="text-xs text-slate-500 mb-3">Rename a grade to update its saved lessons. Deleting a grade moves its lessons to General. Unused names and colors are stored in this browser.</p>
       
       <div id="grade-list-container" class="space-y-2 max-h-64 overflow-y-auto mb-4"></div>
       

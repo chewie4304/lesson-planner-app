@@ -5,7 +5,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // App Version Configuration & GitHub Dynamic Tag Fetcher
-const APP_VERSION = 'v2.1.12';
+const APP_VERSION = 'v2.1.13';
 
 async function loadAppVersion() {
   const versionEl = document.getElementById('app-version');
@@ -39,6 +39,7 @@ let currentEditingLessonId = null;
 let draggedSameTimeIndex = null;
 let currentAssessGridDate = new Date().toISOString().split('T')[0];
 let selectedGradeStudentId = null;
+let editingGradeStudentId = null;
 
 // Reactive Form Items State
 let currentObjectives = [];
@@ -194,31 +195,116 @@ function renderGradeList() {
   const container = document.getElementById('grade-list-container');
   if (!container) return;
   
-  container.innerHTML = gradeStudents.map(gs => `
-    <div class="flex items-center gap-2 p-2 bg-slate-50 rounded border border-slate-200">
-      <div class="w-6 h-6 rounded-full border-2" style="background-color: ${gs.bg}; border-color: ${gs.border};"></div>
-      <span class="flex-1 text-sm font-medium text-slate-700">${escapeHtml(gs.name)}</span>
-      ${gs.id !== 'general' ? `
-        <button type="button" onclick="deleteGradeStudent('${gs.id}')"
-          class="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded transition-colors">Delete</button>
-      ` : ''}
-    </div>
-  `).join('');
+  container.innerHTML = gradeStudents.map(gs => {
+    const isEditing = gs.id === editingGradeStudentId;
+    return `
+      <div class="flex items-center gap-2 p-2 bg-slate-50 rounded border border-slate-200" data-grade-row="${escapeHtml(gs.id)}">
+        <div class="w-6 h-6 rounded-full border-2 shrink-0" style="background-color: ${gs.bg}; border-color: ${gs.border};"></div>
+        ${isEditing
+          ? `<input type="text" data-grade-name value="${escapeHtml(gs.name)}" class="flex-1 min-w-0 p-1 border rounded text-sm" aria-label="Grade/student name">`
+          : `<span class="flex-1 min-w-0 text-sm font-medium text-slate-700 break-all">${escapeHtml(gs.name)}</span>`}
+        ${gs.id !== 'general' ? (isEditing
+          ? `<button type="button" data-grade-action="save" data-grade-id="${escapeHtml(gs.id)}" class="px-2 py-1 text-xs text-white bg-indigo-600 hover:bg-indigo-700 rounded">Save</button>
+             <button type="button" data-grade-action="cancel" class="px-2 py-1 text-xs text-slate-600 hover:bg-slate-200 rounded">Cancel</button>`
+          : `<button type="button" data-grade-action="edit" data-grade-id="${escapeHtml(gs.id)}" class="px-2 py-1 text-xs text-slate-700 hover:bg-slate-200 rounded">Rename</button>
+             <button type="button" data-grade-action="delete" data-grade-id="${escapeHtml(gs.id)}" class="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded">Delete</button>`
+        ) : ''}
+      </div>
+    `;
+  }).join('');
 }
 
-function deleteGradeStudent(id) {
+async function deleteGradeStudent(id) {
   if (id === 'general') {
     alert('Cannot delete the General Grade/Student.');
     return;
   }
-  
-  if (!confirm(`Delete "${gradeStudents.find(g => g.id === id)?.name}"?`)) return;
-  
-  gradeStudents = gradeStudents.filter(g => g.id !== id);
-  saveGradeStudents();
+
+  const grade = gradeStudents.find(g => g.id === id);
+  if (!grade) return;
+  if (!confirm(`Delete "${grade.name}"? Lessons assigned to it will be changed to General.`)) return;
+
+  updateStatus('Updating lessons...');
+  try {
+    const gradeValues = [...new Set([grade.name, grade.id])];
+    const { data: assignedLessons, error: lookupError } = await supabaseClient
+      .from('lessons')
+      .select('id')
+      .in('grade', gradeValues);
+    if (lookupError) throw lookupError;
+
+    if (assignedLessons.length) {
+      const { data: updatedLessons, error: updateError } = await supabaseClient
+        .from('lessons')
+        .update({ grade: 'general' })
+        .in('grade', gradeValues)
+        .select('id');
+      if (updateError) throw updateError;
+      if (updatedLessons.length !== assignedLessons.length) {
+        throw new Error(`Supabase updated ${updatedLessons.length} of ${assignedLessons.length} assigned lessons. Check the table UPDATE policy.`);
+      }
+    }
+
+    if ([grade.name, grade.id].includes(document.getElementById('lesson-grade').value)) {
+      document.getElementById('lesson-grade').value = 'general';
+    }
+    gradeStudents = gradeStudents.filter(g => g.id !== id);
+    saveGradeStudents();
+    editingGradeStudentId = null;
+    renderGradeList();
+    renderGradeDropdown();
+    updateGradeColorDisplay();
+    await loadLessons();
+  } catch (error) {
+    console.error('Could not delete grade/student:', error);
+    updateStatus(`Delete failed: ${error.message || 'Check Supabase permissions.'}`, true);
+  }
+}
+
+async function saveGradeStudentName(id) {
+  const grade = gradeStudents.find(g => g.id === id);
+  const row = Array.from(document.querySelectorAll('[data-grade-row]')).find(el => el.dataset.gradeRow === id);
+  const name = row?.querySelector('[data-grade-name]')?.value.trim();
+  if (!grade || !name) {
+    if (!name) alert('Please enter a name for the Grade/Student.');
+    return;
+  }
+  if (gradeStudents.some(g => g.id !== id && g.name.toLowerCase() === name.toLowerCase())) {
+    alert('A grade or student with that name already exists.');
+    return;
+  }
+
+  const oldName = grade.name;
+  if (oldName.toLowerCase() === name.toLowerCase()) {
+    editingGradeStudentId = null;
+    renderGradeList();
+    return;
+  }
+
+  updateStatus('Updating lessons...');
+  try {
+    const { error } = await supabaseClient.from('lessons').update({ grade: name }).eq('grade', oldName);
+    if (error) throw error;
+
+    grade.name = name;
+    saveGradeStudents();
+    editingGradeStudentId = null;
+    const select = document.getElementById('lesson-grade');
+    const selectedGrade = select.value === oldName ? name : select.value;
+    renderGradeList();
+    renderGradeDropdown(selectedGrade);
+    updateGradeColorDisplay();
+    await loadLessons();
+  } catch (error) {
+    console.error('Could not rename grade/student:', error);
+    updateStatus('Error renaming grade/student', true);
+  }
+}
+
+function beginGradeStudentRename(id) {
+  editingGradeStudentId = id;
   renderGradeList();
-  renderGradeDropdown();
-  updateGradeColorDisplay();
+  document.querySelector('[data-grade-name]')?.focus();
 }
 
 function addGradeStudent() {
@@ -2036,6 +2122,28 @@ let pendingSavePayload = null;
 
   // Grade/Student Management Event Listeners
   document.getElementById('lesson-grade').addEventListener('change', updateGradeColorDisplay);
+  document.getElementById('grade-list-container').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-grade-action]');
+    if (!button) return;
+    const { gradeAction: action, gradeId } = button.dataset;
+    if (action === 'edit') beginGradeStudentRename(gradeId);
+    if (action === 'save') saveGradeStudentName(gradeId);
+    if (action === 'cancel') {
+      editingGradeStudentId = null;
+      renderGradeList();
+    }
+    if (action === 'delete') deleteGradeStudent(gradeId);
+  });
+  document.getElementById('grade-list-container').addEventListener('keydown', (event) => {
+    if (event.target.matches('[data-grade-name]') && event.key === 'Enter') {
+      event.preventDefault();
+      event.target.closest('[data-grade-row]')?.querySelector('[data-grade-action="save"]')?.click();
+    }
+    if (event.target.matches('[data-grade-name]') && event.key === 'Escape') {
+      editingGradeStudentId = null;
+      renderGradeList();
+    }
+  });
   
   document.getElementById('grade-manage-btn').onclick = () => {
     renderGradeList();

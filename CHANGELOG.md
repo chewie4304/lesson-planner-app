@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.13] - 2026-12-06
+
+### Improved
+- **Grade/Student Management**: Rename saved grades and students, and move lessons to General when deleting an entry.
+- **Grade/Student Dropdown Layout**: Keep the selector and management control visible with long grade names.
+
+### Fixed
+- **Grade/Student Manager Actions**: Corrected delegated button action lookup so Rename, Save, Cancel, and Delete respond to clicks.
+- **Legacy Grade Cleanup**: Deleting an entry now updates matching names and legacy IDs in saved lessons, and verifies the database updates before removing the option.
+
 ## [2.1.12] - 2026-12-01
 
 ### Added
