@@ -5,7 +5,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // App Version Configuration & GitHub Dynamic Tag Fetcher
-const APP_VERSION = 'v2.1.13';
+const APP_VERSION = 'v2.1.14';
 
 async function loadAppVersion() {
   const versionEl = document.getElementById('app-version');
@@ -29,6 +29,8 @@ async function loadAppVersion() {
 
 let calendar;
 let lessonsData = [];
+let lessonRealtimeChannel = null;
+let lessonRealtimeRefreshTimer = null;
 let specialNotes = JSON.parse(localStorage.getItem('specialNotes') || '{}');
 let gradeStudents = JSON.parse(localStorage.getItem('gradeStudents') || '[]');
 let activeNoteDate = null;
@@ -343,6 +345,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   initCalendar();
   setupEventListeners();
+  subscribeToLessonChanges();
   loadLessons();
 });
 
@@ -417,19 +420,36 @@ function initCalendar() {
 }
 
 // Load Lessons from Supabase
-async function loadLessons() {
-  updateStatus('Loading lessons...');
+async function loadLessons({ silent = false } = {}) {
+  if (!silent) updateStatus('Loading lessons...');
   try {
     const { data, error } = await supabaseClient.from('lessons').select('*');
     if (error) throw error;
     lessonsData = data || [];
     discoverGradesFromLessons(lessonsData);
     renderEventsOnCalendar();
-    updateStatus('All changes synced');
+    if (!silent) updateStatus('All changes synced');
   } catch (error) {
     console.error('loadLessons error:', error);
     updateStatus('Error loading lessons from Supabase', true);
   }
+}
+
+function subscribeToLessonChanges() {
+  if (lessonRealtimeChannel) return;
+
+  lessonRealtimeChannel = supabaseClient
+    .channel('lesson-changes')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'lessons' }, () => {
+      clearTimeout(lessonRealtimeRefreshTimer);
+      lessonRealtimeRefreshTimer = setTimeout(() => loadLessons({ silent: true }), 200);
+    })
+    .subscribe((status, error) => {
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        console.error('Lesson realtime subscription failed:', error || status);
+        updateStatus('Live updates unavailable; check Supabase Realtime settings', true);
+      }
+    });
 }
 
 function renderEventsOnCalendar() {

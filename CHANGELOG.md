@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.14] - 2026-12-07
+
+### Added
+- **Cross-Device Lesson Updates**: Subscribe to Supabase Realtime and refresh lesson data without reloading the page. The `lessons` table must be enabled in the `supabase_realtime` publication.
+
 ## [2.1.13] - 2026-12-06
 
 ### Improved
