@@ -42,6 +42,7 @@ let draggedSameTimeIndex = null;
 let currentAssessGridDate = new Date().toISOString().split('T')[0];
 let selectedGradeStudentId = null;
 let editingGradeStudentId = null;
+let pendingCalendarMoveChoice = null;
 
 // Reactive Form Items State
 let currentObjectives = [];
@@ -49,6 +50,7 @@ let currentAssessment = [];
 let currentMaterialsText = [];
 let attachedLinks = [];
 let currentProcedure = [];
+let currentExtraTimeSlots = [];
 
 // Inline Edit & Drag State Tracker
 let editingState = { type: null, idx: null };
@@ -397,13 +399,15 @@ function initCalendar() {
       openModalForNewPlan(info.startStr, info.endStr, info.allDay);
     },
     eventClick: function (info) {
-      const lesson = lessonsData.find(l => String(l.id) === String(info.event.id));
+      const lessonId = info.event.extendedProps.lessonId || info.event.id;
+      const lesson = lessonsData.find(l => String(l.id) === String(lessonId));
       if (lesson) {
         openModalForEdit(lesson);
       }
     },
     eventDidMount: function (info) {
-      info.el.setAttribute('data-lesson-id', String(info.event.id));
+      info.el.setAttribute('data-lesson-id', String(info.event.extendedProps.lessonId || info.event.id));
+      info.el.setAttribute('data-slot-index', String(info.event.extendedProps.slotIndex || 0));
     },
     eventDragStart: function (info) {
       handleCalendarEventDragStart(info);
@@ -454,31 +458,30 @@ function subscribeToLessonChanges() {
 
 function renderEventsOnCalendar() {
   calendar.removeAllEvents();
-  const events = lessonsData.map(lesson => {
+  const events = lessonsData.flatMap(lesson => {
     let dateStr = '';
     if (lesson.date) {
       dateStr = String(lesson.date).split('T').at(0);
     }
-    const startTime = formatTimeForInput(lesson.startTime) || '09:00';
-    const endTime = formatTimeForInput(lesson.endTime) || '10:00';
-    const startIso = `${dateStr}T${startTime}:00`;
-    const endIso = `${dateStr}T${endTime}:00`;
-
     const gradeId = lesson.grade || 'general';
     const color = getGradeColor(gradeId);
-
-    return {
-      id: String(lesson.id),
-      title: `${lesson.title || 'Untitled'} (${lesson.subject || 'General'})`,
-      start: startIso,
-      end: endIso,
-      backgroundColor: color.bg,
-      borderColor: color.border,
-      sortOrder: getLessonSortOrder(lesson),
-      extendedProps: { sortOrder: getLessonSortOrder(lesson) }
-    };
+    return getLessonTimeSlots(lesson).map((slot, slotIndex) => {
+      const startTime = slot.startTime || (slotIndex === 0 ? '09:00' : '');
+      const endTime = slot.endTime || (slotIndex === 0 ? '10:00' : '');
+      if (!startTime || !endTime) return null;
+      return {
+        id: slotIndex === 0 ? String(lesson.id) : `${lesson.id}::slot::${slotIndex}`,
+        title: `${lesson.title || 'Untitled'} (${lesson.subject || 'General'})`,
+        start: `${dateStr}T${startTime}:00`,
+        end: `${dateStr}T${endTime}:00`,
+        backgroundColor: color.bg,
+        borderColor: color.border,
+        sortOrder: getLessonSortOrder(lesson),
+        extendedProps: { sortOrder: getLessonSortOrder(lesson), lessonId: String(lesson.id), slotIndex }
+      };
+    }).filter(Boolean);
   });
-  calendar.addEventSource(events);
+  calendar.addEventSource(events.flat());
 }
 
 // Serializes any operation that reorders/saves lessons sharing a time slot (calendar
@@ -494,27 +497,36 @@ function enqueueLessonMutation(taskFn) {
 // Remembers the same-time-slot lesson order present before a calendar drag begins,
 // so drag stop can tell whether the visual left-to-right order actually changed.
 let calendarDragOriginalOrder = null;
+let calendarDragSlotInfo = null;
 
 function getSameSlotIds(date, time, excludeId) {
   return lessonsData
     .filter(l => {
       if (excludeId !== undefined && String(l.id) === String(excludeId)) return false;
       const d = l.date ? String(l.date).split('T').at(0) : '';
-      const t = formatTimeForInput(l.startTime) || '00:00';
+      const t = getLessonTimeSlots(l)[0].startTime || '00:00';
       return d === date && t === time;
     })
     .map(l => String(l.id));
 }
 
 function handleCalendarEventDragStart(info) {
-  const lesson = lessonsData.find(l => String(l.id) === String(info.event.id));
+  const lessonId = String(info.event.extendedProps.lessonId || info.event.id);
+  const slotIndex = Number(info.event.extendedProps.slotIndex || 0);
+  const lesson = lessonsData.find(l => String(l.id) === lessonId);
   if (!lesson) { calendarDragOriginalOrder = null; return; }
   const date = lesson.date ? String(lesson.date).split('T').at(0) : '';
-  const time = formatTimeForInput(lesson.startTime) || '00:00';
-  const movedId = String(info.event.id);
+  const slot = getLessonTimeSlots(lesson)[slotIndex];
+  const time = slot ? slot.startTime : (formatTimeForInput(lesson.startTime) || '00:00');
+  const movedId = lessonId;
+  calendarDragSlotInfo = { lessonId, slotIndex, date, startTime: time, endTime: slot ? slot.endTime : '' };
+  if (slotIndex > 0) {
+    calendarDragOriginalOrder = null;
+    return;
+  }
   const lefts = new Map();
   getSameSlotIds(date, time).forEach(id => {
-    const el = id === movedId && info.el ? info.el : document.querySelector(`.fc-event[data-lesson-id="${CSS.escape(id)}"]`);
+    const el = id === movedId && info.el ? info.el : document.querySelector(`.fc-event[data-lesson-id="${CSS.escape(id)}"][data-slot-index="0"]`);
     lefts.set(id, el ? el.getBoundingClientRect().left : null);
   });
   // Visible left-to-right order, since lessons with equal sortOrder are laid out by FullCalendar's own tiebreak.
@@ -538,7 +550,7 @@ function setupCalendarDragIndicator(date, time, movedId) {
   if (siblingIds.length === 0) return;
 
   const rects = siblingIds
-    .map(id => document.querySelector(`.fc-event[data-lesson-id="${CSS.escape(id)}"]`))
+    .map(id => document.querySelector(`.fc-event[data-lesson-id="${CSS.escape(id)}"][data-slot-index="0"]`))
     .filter(Boolean)
     .map(el => el.getBoundingClientRect())
     .sort((a, b) => a.left - b.left);
@@ -603,7 +615,13 @@ function handleCalendarEventDragRelease(info) {
   const dropX = info.jsEvent && typeof info.jsEvent.clientX === 'number'
     ? info.jsEvent.clientX
     : (info.jsEvent && info.jsEvent.changedTouches && info.jsEvent.changedTouches[0] ? info.jsEvent.changedTouches[0].clientX : null);
-  const release = { movedId: String(info.event.id), dropX, dropped: false };
+  const release = {
+    movedId: String(info.event.extendedProps.lessonId || info.event.id),
+    slotInfo: calendarDragSlotInfo,
+    dropX,
+    dropped: false
+  };
+  calendarDragSlotInfo = null;
   calendarPendingRelease = release;
 
   setTimeout(() => {
@@ -615,7 +633,9 @@ function handleCalendarEventDragRelease(info) {
       movedId: release.movedId,
       newDate: priorOrder.date,
       newStartTime: priorOrder.time,
-      newEndTime: formatTimeForInput((lessonsData.find(l => String(l.id) === release.movedId) || {}).endTime),
+      newEndTime: release.slotInfo ? release.slotInfo.endTime : formatTimeForInput((lessonsData.find(l => String(l.id) === release.movedId) || {}).endTime),
+      slotIndex: release.slotInfo ? release.slotInfo.slotIndex : 0,
+      slotInfo: release.slotInfo,
       dropX: release.dropX,
       priorOrder
     }));
@@ -625,36 +645,73 @@ function handleCalendarEventDragRelease(info) {
 function handleCalendarEventDragStop(info) {
   teardownCalendarDragIndicator();
 
-  const movedId = String(info.event.id);
+  const movedId = String(info.event.extendedProps.lessonId || info.event.id);
   let dropX = null;
-  if (calendarPendingRelease && calendarPendingRelease.movedId === movedId) {
-    calendarPendingRelease.dropped = true;
-    dropX = calendarPendingRelease.dropX;
+  const pendingRelease = calendarPendingRelease && calendarPendingRelease.movedId === movedId
+    ? calendarPendingRelease
+    : null;
+  if (pendingRelease) {
+    pendingRelease.dropped = true;
+    dropX = pendingRelease.dropX;
   }
   const newDate = info.event.startStr.split('T').at(0);
   const newStartTime = formatTimeForInput(info.event.startStr.split('T').at(1));
   const newEndTime = formatTimeForInput(info.event.endStr ? info.event.endStr.split('T').at(1) : '') || newStartTime;
   const priorOrder = calendarDragOriginalOrder;
   calendarDragOriginalOrder = null;
+  const slotInfo = (pendingRelease && pendingRelease.slotInfo) || calendarDragSlotInfo;
+  calendarDragSlotInfo = null;
+  const lesson = lessonsData.find(item => String(item.id) === movedId);
+  const slotIndex = slotInfo ? slotInfo.slotIndex : Number(info.event.extendedProps.slotIndex || 0);
+  const effectiveSlotInfo = slotInfo || (lesson ? {
+    lessonId: movedId,
+    slotIndex,
+    date: lesson.date ? String(lesson.date).split('T').at(0) : '',
+    startTime: getLessonTimeSlots(lesson)[slotIndex]?.startTime || '',
+    endTime: getLessonTimeSlots(lesson)[slotIndex]?.endTime || ''
+  } : null);
 
-  enqueueLessonMutation(() => applyCalendarEventMove({ movedId, newDate, newStartTime, newEndTime, dropX, priorOrder }));
+  const move = { movedId, newDate, newStartTime, newEndTime, dropX, priorOrder, slotIndex, slotInfo: effectiveSlotInfo };
+  if (effectiveSlotInfo && effectiveSlotInfo.date && effectiveSlotInfo.date !== newDate) {
+    showCalendarMoveChoice(move);
+    return;
+  }
+
+  enqueueLessonMutation(() => applyCalendarEventMove(move));
 }
 
-async function applyCalendarEventMove({ movedId, newDate, newStartTime, newEndTime, dropX, priorOrder }) {
+function getTimeMinuteNumber(time) {
+  const [hour, minute] = time.split(':').map(Number);
+  return hour * 60 + minute;
+}
+
+function shiftTimeByMinutes(time, delta) {
+  const shifted = (getTimeMinuteNumber(time) + delta + 1440) % 1440;
+  return `${String(Math.floor(shifted / 60)).padStart(2, '0')}:${String(shifted % 60).padStart(2, '0')}`;
+}
+
+async function applyCalendarEventMove({ movedId, newDate, newStartTime, newEndTime, dropX, priorOrder, slotIndex = 0, slotInfo }) {
   const movedLesson = lessonsData.find(l => String(l.id) === movedId);
   if (!movedLesson) return;
 
-  const timeChanged = !priorOrder || priorOrder.date !== newDate || priorOrder.time !== newStartTime;
+  const existingSlots = getLessonTimeSlots(movedLesson);
+  const oldSlot = slotInfo || {
+    date: movedLesson.date ? String(movedLesson.date).split('T').at(0) : '',
+    startTime: existingSlots[slotIndex] ? existingSlots[slotIndex].startTime : '',
+    endTime: existingSlots[slotIndex] ? existingSlots[slotIndex].endTime : ''
+  };
+  const timeChanged = oldSlot.date !== newDate || oldSlot.startTime !== newStartTime;
 
-  const siblingIds = getSameSlotIds(newDate, newStartTime, movedId);
-  if (siblingIds.length === 0 && !timeChanged) return;
+  const siblingIds = slotIndex === 0 ? getSameSlotIds(newDate, newStartTime, movedId) : [];
+  if (slotIndex > 0 && !timeChanged) return;
+  if (slotIndex === 0 && siblingIds.length === 0 && !timeChanged) return;
 
   // Default to simply appending the lesson to the target slot. This guarantees the
   // date/time move and group membership are always applied even if the fancier
   // drop-position calculation below fails for any reason (it must never block this).
-  let orderedIds = [...siblingIds, movedId];
+  let orderedIds = slotIndex === 0 ? [...siblingIds, movedId] : [movedId];
 
-  if (siblingIds.length > 0) {
+  if (slotIndex === 0 && siblingIds.length > 0) {
     try {
       // Wait a frame for FullCalendar to settle sibling column widths after the drop
       await new Promise(resolve => requestAnimationFrame(resolve));
@@ -663,7 +720,7 @@ async function applyCalendarEventMove({ movedId, newDate, newStartTime, newEndTi
       // rects reliably reflect the visual column order to insert the dropped lesson into.
       const siblingRects = siblingIds
         .map(id => {
-          const el = document.querySelector(`.fc-event[data-lesson-id="${CSS.escape(id)}"]`);
+          const el = document.querySelector(`.fc-event[data-lesson-id="${CSS.escape(id)}"][data-slot-index="0"]`);
           return el ? { id, rect: el.getBoundingClientRect() } : null;
         })
         .filter(Boolean)
@@ -684,16 +741,26 @@ async function applyCalendarEventMove({ movedId, newDate, newStartTime, newEndTi
     }
   }
 
-  if (!timeChanged && priorOrder && JSON.stringify(orderedIds) === JSON.stringify(priorOrder.ids)) return;
+  if (!timeChanged && slotIndex === 0 && priorOrder && JSON.stringify(orderedIds) === JSON.stringify(priorOrder.ids)) return;
 
-  // The date/time move must always take effect, even if building the full
-  // group payload below fails for any reason (e.g. malformed sibling data).
+  const minuteDelta = getTimeMinuteNumber(newStartTime) - getTimeMinuteNumber(oldSlot.startTime);
+  const shiftedSlots = existingSlots.map((slot, index) => index === slotIndex
+    ? { startTime: newStartTime, endTime: newEndTime }
+    : {
+      startTime: shiftTimeByMinutes(slot.startTime, minuteDelta),
+      endTime: shiftTimeByMinutes(slot.endTime, minuteDelta)
+    });
   movedLesson.date = newDate;
-  movedLesson.startTime = newStartTime;
-  movedLesson.endTime = newEndTime;
+  movedLesson.startTime = shiftedSlots[0].startTime;
+  movedLesson.endTime = shiftedSlots[0].endTime;
+  const lessonMaterials = parseMaterialsField(movedLesson.materials);
+  lessonMaterials.timeSlots = shiftedSlots.slice(1);
+  movedLesson.materials = lessonMaterials;
 
   try {
-    const group = orderedIds.map(id => lessonsData.find(l => String(l.id) === id)).filter(Boolean);
+    const group = slotIndex === 0
+      ? orderedIds.map(id => lessonsData.find(l => String(l.id) === id)).filter(Boolean)
+      : [movedLesson];
 
     const payloads = group.map((lesson, index) => {
       const mat = parseMaterialsField(lesson.materials);
@@ -741,6 +808,98 @@ async function applyCalendarEventMove({ movedId, newDate, newStartTime, newEndTi
     updateModalNavControls();
   }
 }
+
+function showCalendarMoveChoice(move) {
+  const lesson = lessonsData.find(item => String(item.id) === move.movedId);
+  if (!lesson) {
+    renderEventsOnCalendar();
+    return;
+  }
+
+  pendingCalendarMoveChoice = move;
+  const title = lesson.title || 'Untitled lesson';
+  const targetDate = new Date(`${move.newDate}T00:00:00`).toLocaleDateString();
+  document.getElementById('calendar-move-choice-message').textContent =
+    `"${title}" was dropped on ${targetDate} at ${move.newStartTime}. Move the existing plan or create a copy?`;
+  document.getElementById('calendar-move-choice-modal').classList.remove('hidden');
+  document.getElementById('calendar-move-choice-move').focus();
+}
+
+function closeCalendarMoveChoice() {
+  document.getElementById('calendar-move-choice-modal').classList.add('hidden');
+  pendingCalendarMoveChoice = null;
+}
+
+function cancelCalendarMoveChoice() {
+  closeCalendarMoveChoice();
+  renderEventsOnCalendar();
+}
+
+async function moveCalendarPlan(choice) {
+  const move = pendingCalendarMoveChoice;
+  if (!move) return;
+  closeCalendarMoveChoice();
+
+  if (choice === 'move') {
+    await enqueueLessonMutation(() => applyCalendarEventMove(move));
+    return;
+  }
+
+  await enqueueLessonMutation(async () => {
+    const source = lessonsData.find(item => String(item.id) === move.movedId);
+    if (!source) {
+      renderEventsOnCalendar();
+      return;
+    }
+
+    const sourceSlots = getLessonTimeSlots(source);
+    const minuteDelta = getTimeMinuteNumber(move.newStartTime) - getTimeMinuteNumber(move.slotInfo.startTime);
+    const shiftedSlots = sourceSlots.map((slot, index) => index === move.slotIndex
+      ? { startTime: move.newStartTime, endTime: move.newEndTime }
+      : {
+        startTime: shiftTimeByMinutes(slot.startTime, minuteDelta),
+        endTime: shiftTimeByMinutes(slot.endTime, minuteDelta)
+      });
+    const materials = parseMaterialsField(source.materials);
+    const targetSiblings = getSameSlotIds(move.newDate, shiftedSlots[0].startTime);
+      const targetSortOrders = targetSiblings.map(id => getLessonSortOrder(lessonsData.find(item => String(item.id) === id)));
+    materials.sortOrder = targetSortOrders.length ? Math.max(...targetSortOrders) + 1 : getLessonSortOrder(source);
+    materials.timeSlots = shiftedSlots.slice(1);
+
+    const duplicate = {
+      id: `lp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      title: source.title || '',
+      subject: source.subject || '',
+      grade: source.grade || '',
+      date: move.newDate,
+      startTime: shiftedSlots[0].startTime,
+      endTime: shiftedSlots[0].endTime,
+      objectives: [...parseListField(source.objectives)],
+      procedure: parseProcedureField(source.procedure).map(step => ({ ...step, completed: false })),
+      assessment: [...parseListField(source.assessment)],
+      materials: {
+        ...materials,
+        textList: [...materials.textList],
+        links: materials.links.map(link => ({ ...link }))
+      },
+      status: 'Scheduled'
+    };
+
+    updateStatus('Duplicating lesson...');
+    try {
+      const { error } = await supabaseClient.from('lessons').upsert(duplicate);
+      if (error) throw error;
+      lessonsData.push(duplicate);
+      renderEventsOnCalendar();
+      updateStatus('Lesson duplicated');
+    } catch (error) {
+      console.error('Calendar lesson duplication error:', error);
+      renderEventsOnCalendar();
+      updateStatus('Error duplicating lesson', true);
+    }
+  });
+}
+
 window.handleCalendarEventDragStart = handleCalendarEventDragStart;
 window.handleCalendarEventDragStop = handleCalendarEventDragStop;
 
@@ -787,26 +946,65 @@ function parseProcedureField(raw) {
 }
 
 function parseMaterialsField(raw) {
-  if (!raw) return { textList: [], links: [], sortOrder: 1 };
+  if (!raw) return { textList: [], links: [], sortOrder: 1, timeSlots: [] };
   if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
     return {
       textList: Array.isArray(raw.textList) ? raw.textList : (raw.text ? [raw.text] : []),
       links: Array.isArray(raw.links) ? raw.links : [],
-      sortOrder: typeof raw.sortOrder === 'number' ? raw.sortOrder : 1
+      sortOrder: typeof raw.sortOrder === 'number' ? raw.sortOrder : 1,
+      timeSlots: normalizeExtraTimeSlots(raw.timeSlots)
     };
   }
   const parsed = safeJsonParse(raw);
   if (parsed && typeof parsed === 'object') {
     if (Array.isArray(parsed)) {
-      return { textList: parsed.map(String), links: [], sortOrder: 1 };
+      return { textList: parsed.map(String), links: [], sortOrder: 1, timeSlots: [] };
     }
     return {
       textList: Array.isArray(parsed.textList) ? parsed.textList : (parsed.text ? [parsed.text] : []),
       links: Array.isArray(parsed.links) ? parsed.links : [],
-      sortOrder: typeof parsed.sortOrder === 'number' ? parsed.sortOrder : 1
+      sortOrder: typeof parsed.sortOrder === 'number' ? parsed.sortOrder : 1,
+      timeSlots: normalizeExtraTimeSlots(parsed.timeSlots)
     };
   }
-  return { textList: [], links: [], sortOrder: 1 };
+  return { textList: [], links: [], sortOrder: 1, timeSlots: [] };
+}
+
+function normalizeExtraTimeSlots(slots) {
+  if (!Array.isArray(slots)) return [];
+  return slots
+    .filter(slot => slot && typeof slot === 'object')
+    .map(slot => ({
+      startTime: formatTimeForInput(slot.startTime),
+      endTime: formatTimeForInput(slot.endTime)
+    }));
+}
+
+function getLessonTimeSlots(lesson) {
+  const materials = parseMaterialsField(lesson.materials);
+  return [
+    { startTime: formatTimeForInput(lesson.startTime), endTime: formatTimeForInput(lesson.endTime) },
+    ...materials.timeSlots
+  ];
+}
+
+function renderExtraTimeSlots() {
+  const container = document.getElementById('extra-time-slots-container');
+  if (!container) return;
+  container.innerHTML = currentExtraTimeSlots.map((slot, index) => `
+    <div class="grid grid-cols-[1fr_1fr_auto] items-end gap-2 rounded-md border border-slate-200 bg-white p-2" data-extra-time-slot="${index}">
+      <label class="text-[11px] font-medium text-slate-600">Start
+        <input type="time" required value="${escapeHtml(slot.startTime)}" data-slot-field="startTime" data-slot-index="${index}"
+          class="mt-1 w-full rounded border border-slate-300 p-1.5 text-sm" aria-label="Additional slot ${index + 1} start time">
+      </label>
+      <label class="text-[11px] font-medium text-slate-600">End
+        <input type="time" required value="${escapeHtml(slot.endTime)}" data-slot-field="endTime" data-slot-index="${index}"
+          class="mt-1 w-full rounded border border-slate-300 p-1.5 text-sm" aria-label="Additional slot ${index + 1} end time">
+      </label>
+      <button type="button" data-remove-time-slot="${index}" title="Remove time slot" aria-label="Remove additional time slot ${index + 1}"
+        class="mb-0.5 rounded border border-slate-300 px-2 py-1.5 text-sm text-slate-600 hover:bg-red-50 hover:text-red-700">&times;</button>
+    </div>
+  `).join('');
 }
 
 function commitPendingInputs() {
@@ -1239,7 +1437,7 @@ async function navigateLesson(offset) {
     objectives: currentObjectives,
     procedure: currentProcedure,
     assessment: currentAssessment,
-    materials: { textList: currentMaterialsText, links: attachedLinks, sortOrder: currentSortOrder },
+    materials: { textList: currentMaterialsText, links: attachedLinks, sortOrder: currentSortOrder, timeSlots: currentExtraTimeSlots },
     status: 'Scheduled'
   };
 
@@ -1718,6 +1916,7 @@ function openModalForNewPlan(startIso, endIso, isAllDay = false) {
   currentMaterialsText = [];
   attachedLinks = [];
   currentProcedure = [];
+  currentExtraTimeSlots = [];
   editingState = { type: null, idx: null };
   clearSelections = {};
 
@@ -1725,6 +1924,7 @@ function openModalForNewPlan(startIso, endIso, isAllDay = false) {
   renderAssessmentBadges();
   renderMaterialsBadges();
   renderProcedureChecklist();
+  renderExtraTimeSlots();
 
   document.getElementById('inline-link-box').classList.add('hidden');
   selectedDupDates = [];
@@ -1742,6 +1942,74 @@ function openModalForNewPlan(startIso, endIso, isAllDay = false) {
   
   renderGradeDropdown('general');
   updateGradeColorDisplay();
+}
+
+function closePriorLessonResults() {
+  const results = document.getElementById('prior-lesson-results');
+  const titleInput = document.getElementById('lesson-title');
+  if (results) results.classList.add('hidden');
+  if (titleInput) titleInput.setAttribute('aria-expanded', 'false');
+}
+
+function renderPriorLessonResults(query) {
+  const results = document.getElementById('prior-lesson-results');
+  const titleInput = document.getElementById('lesson-title');
+  if (!results || !titleInput) return;
+
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  if (!normalizedQuery) {
+    closePriorLessonResults();
+    return;
+  }
+
+  const matches = lessonsData
+    .filter(lesson => String(lesson.id) !== String(currentEditingLessonId)
+      && String(lesson.title || '').toLocaleLowerCase().includes(normalizedQuery))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+    .slice(0, 8);
+
+  results.innerHTML = matches.map(lesson => {
+    const date = lesson.date ? String(lesson.date).split('T').at(0) : '';
+    const details = [lesson.subject, getFriendlyGradeName(lesson.grade || ''), date].filter(Boolean).join(' · ');
+    return `<button type="button" role="option" data-prior-lesson-id="${escapeHtml(String(lesson.id))}"
+      class="block w-full border-b border-slate-100 px-3 py-2 text-left last:border-b-0 hover:bg-indigo-50 focus:bg-indigo-50 focus:outline-none">
+      <span class="block text-sm font-medium text-slate-800">${escapeHtml(lesson.title || '')}</span>
+      ${details ? `<span class="block mt-0.5 text-xs text-slate-500">${escapeHtml(details)}</span>` : ''}
+    </button>`;
+  }).join('');
+
+  results.classList.toggle('hidden', matches.length === 0);
+  titleInput.setAttribute('aria-expanded', matches.length > 0 ? 'true' : 'false');
+}
+
+function usePriorLesson(lesson) {
+  if (!lesson) return;
+
+  document.getElementById('lesson-title').value = lesson.title || '';
+  document.getElementById('lesson-subject').value = lesson.subject || '';
+  currentObjectives = parseListField(lesson.objectives);
+  currentAssessment = parseListField(lesson.assessment);
+  currentProcedure = parseProcedureField(lesson.procedure).map(step => ({ ...step, completed: false }));
+
+  const parsedMat = parseMaterialsField(lesson.materials);
+  currentMaterialsText = [...parsedMat.textList];
+  attachedLinks = parsedMat.links.map(link => ({ ...link }));
+  currentExtraTimeSlots = [...parsedMat.timeSlots];
+  document.getElementById('lesson-objectives-input').value = '';
+  document.getElementById('lesson-assessment-input').value = '';
+  document.getElementById('lesson-materials-input').value = '';
+  document.getElementById('lesson-procedure-input').value = '';
+
+  editingState = { type: null, idx: null };
+  clearSelections = {};
+  renderObjectivesBadges();
+  renderAssessmentBadges();
+  renderMaterialsBadges();
+  renderProcedureChecklist();
+  renderExtraTimeSlots();
+  renderGradeDropdown(lesson.grade || 'general');
+  updateGradeColorDisplay();
+  closePriorLessonResults();
 }
 
 function openModalForEdit(lesson) {
@@ -1768,6 +2036,7 @@ function openModalForEdit(lesson) {
   const parsedMat = parseMaterialsField(lesson.materials);
   currentMaterialsText = parsedMat.textList;
   attachedLinks = parsedMat.links;
+  currentExtraTimeSlots = [...parsedMat.timeSlots];
 
   editingState = { type: null, idx: null };
   clearSelections = {};
@@ -1776,6 +2045,7 @@ function openModalForEdit(lesson) {
   renderAssessmentBadges();
   renderMaterialsBadges();
   renderProcedureChecklist();
+  renderExtraTimeSlots();
 
   document.getElementById('inline-link-box').classList.add('hidden');
   selectedDupDates = [];
@@ -1892,6 +2162,37 @@ function navigateAssessmentsGrid(offset) {
 function setupEventListeners() {
   const modal = document.getElementById('lesson-modal');
   const form = document.getElementById('lesson-form');
+  const titleInput = document.getElementById('lesson-title');
+  const priorLessonResults = document.getElementById('prior-lesson-results');
+
+  document.getElementById('add-time-slot-btn').addEventListener('click', () => {
+    currentExtraTimeSlots.push({ startTime: '', endTime: '' });
+    renderExtraTimeSlots();
+  });
+  document.getElementById('extra-time-slots-container').addEventListener('input', (event) => {
+    const input = event.target.closest('[data-slot-field]');
+    if (!input) return;
+    const slot = currentExtraTimeSlots[Number(input.dataset.slotIndex)];
+    if (slot) slot[input.dataset.slotField] = input.value;
+  });
+  document.getElementById('extra-time-slots-container').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-remove-time-slot]');
+    if (!button) return;
+    currentExtraTimeSlots.splice(Number(button.dataset.removeTimeSlot), 1);
+    renderExtraTimeSlots();
+  });
+
+  titleInput.addEventListener('input', () => renderPriorLessonResults(titleInput.value));
+  titleInput.addEventListener('focus', () => renderPriorLessonResults(titleInput.value));
+  priorLessonResults.addEventListener('click', (event) => {
+    const option = event.target.closest('[data-prior-lesson-id]');
+    if (!option) return;
+    const lesson = lessonsData.find(item => String(item.id) === option.dataset.priorLessonId);
+    usePriorLesson(lesson);
+  });
+  document.addEventListener('click', (event) => {
+    if (!titleInput.parentElement.contains(event.target)) closePriorLessonResults();
+  });
 
   document.getElementById('close-modal').onclick = () => modal.classList.add('hidden');
   document.getElementById('cancel-btn').onclick = () => modal.classList.add('hidden');
@@ -2112,7 +2413,7 @@ function setupEventListeners() {
       objectives: currentObjectives,
       procedure: currentProcedure,
       assessment: currentAssessment,
-      materials: { textList: currentMaterialsText, links: attachedLinks },
+      materials: { textList: currentMaterialsText, links: attachedLinks, timeSlots: currentExtraTimeSlots },
       status: 'Scheduled'
     };
 
@@ -2180,27 +2481,40 @@ let pendingSavePayload = null;
   
   document.getElementById('add-grade-btn').onclick = addGradeStudent;
 
+  document.getElementById('calendar-move-choice-move').onclick = () => moveCalendarPlan('move');
+  document.getElementById('calendar-move-choice-duplicate').onclick = () => moveCalendarPlan('duplicate');
+  document.getElementById('calendar-move-choice-cancel').onclick = cancelCalendarMoveChoice;
+  const calendarMoveChoiceModal = document.getElementById('calendar-move-choice-modal');
+  calendarMoveChoiceModal.addEventListener('click', (event) => {
+    if (event.target === calendarMoveChoiceModal) cancelCalendarMoveChoice();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !calendarMoveChoiceModal.classList.contains('hidden')) {
+      cancelCalendarMoveChoice();
+    }
+  });
+
   // Save / Save & Close Logic
   form.onsubmit = async (e) => {
     e.preventDefault();
     commitPendingInputs();
 
-    // Validate lesson time is within 7:00 AM to 3:00 PM
     const startTime = document.getElementById('lesson-start').value;
     const endTime = document.getElementById('lesson-end').value;
+    const timeSlots = [{ startTime, endTime }, ...currentExtraTimeSlots];
+    const invalidSlot = timeSlots.find(slot => !slot.startTime || !slot.endTime || slot.startTime >= slot.endTime);
+    if (invalidSlot) {
+      alert('Each time slot must have a start time before its end time.');
+      return;
+    }
 
-    if (startTime && endTime) {
-      const start = parseInt(startTime.split(':')[0]);
-      const end = parseInt(endTime.split(':')[0]);
-
-      if (start < 7 || end > 15 || (end === 15 && parseInt(endTime.split(':')[1]) > 0)) {
-        // Show custom time warning modal instead of system confirm
-        document.getElementById('time-warning-start').innerText = startTime;
-        document.getElementById('time-warning-end').innerText = endTime;
-        pendingSaveEvent = e;
-        document.getElementById('time-warning-modal').classList.remove('hidden');
-        return; // Don't proceed with save yet
-      }
+    const outsideSchoolHours = timeSlots.find(slot => getTimeMinuteNumber(slot.startTime) < 420 || getTimeMinuteNumber(slot.endTime) > 900);
+    if (outsideSchoolHours) {
+      document.getElementById('time-warning-start').innerText = outsideSchoolHours.startTime;
+      document.getElementById('time-warning-end').innerText = outsideSchoolHours.endTime;
+      pendingSaveEvent = e;
+      document.getElementById('time-warning-modal').classList.remove('hidden');
+      return;
     }
 
     // If time is valid, proceed with save
@@ -2222,7 +2536,7 @@ let pendingSavePayload = null;
       objectives: currentObjectives,
       procedure: currentProcedure,
       assessment: currentAssessment,
-      materials: { textList: currentMaterialsText, links: attachedLinks, sortOrder: currentSortOrder },
+      materials: { textList: currentMaterialsText, links: attachedLinks, sortOrder: currentSortOrder, timeSlots: currentExtraTimeSlots },
       status: 'Scheduled'
     };
 

@@ -99,8 +99,13 @@
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div class="md:col-span-2">
               <label class="block text-xs font-semibold text-slate-700 uppercase tracking-wider">Lesson Title</label>
-              <input type="text" id="lesson-title" required placeholder="e.g., Intro to Photosynthesis"
-                class="w-full mt-1 p-2 border rounded-md bg-white text-sm">
+              <div class="relative">
+                <input type="text" id="lesson-title" required autocomplete="off" placeholder="Search or enter a lesson title..."
+                  aria-autocomplete="list" aria-controls="prior-lesson-results" aria-expanded="false"
+                  class="w-full mt-1 p-2 border rounded-md bg-white text-sm">
+                <div id="prior-lesson-results" role="listbox"
+                  class="hidden absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-md border border-slate-200 bg-white shadow-lg"></div>
+              </div>
             </div>
             <!-- Subject Field -->
             <div>
@@ -139,6 +144,14 @@
               <label class="block text-xs font-semibold text-slate-700 uppercase tracking-wider">End Time</label>
               <input type="time" id="lesson-end" required class="w-full mt-1 p-2 border rounded-md bg-white text-sm">
             </div>
+          </div>
+          <div class="border-t border-slate-200 pt-3">
+            <div class="mb-2 flex items-center justify-between">
+              <span class="text-xs font-semibold text-slate-700">Additional Time Slots</span>
+              <button type="button" id="add-time-slot-btn"
+                class="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">+ Add Time</button>
+            </div>
+            <div id="extra-time-slots-container" class="space-y-2"></div>
           </div>
         </div>
 
@@ -332,6 +345,22 @@
           class="px-4 py-2 border text-sm rounded-md hover:bg-slate-50">Cancel</button>
         <button type="button" id="confirm-action-btn"
           class="px-4 py-2 bg-red-600 text-white text-sm rounded-md hover:bg-red-700 font-medium">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="calendar-move-choice-modal" class="fixed inset-0 bg-slate-900/50 hidden flex items-center justify-center p-4 z-[60]">
+    <div role="dialog" aria-modal="true" aria-labelledby="calendar-move-choice-title"
+      class="w-full max-w-md rounded-lg bg-white p-6 shadow-xl">
+      <h3 id="calendar-move-choice-title" class="mb-2 text-lg font-bold text-slate-900">Move or duplicate lesson?</h3>
+      <p id="calendar-move-choice-message" class="mb-6 text-sm text-slate-600"></p>
+      <div class="flex flex-wrap justify-end gap-2">
+        <button type="button" id="calendar-move-choice-cancel"
+          class="rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50">Cancel</button>
+        <button type="button" id="calendar-move-choice-duplicate"
+          class="rounded-md border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-100">Duplicate Plan</button>
+        <button type="button" id="calendar-move-choice-move"
+          class="rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700">Move Plan</button>
       </div>
     </div>
   </div>
