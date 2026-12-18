@@ -29,12 +29,16 @@ async function loadAppVersion() {
 
 let calendar;
 let lessonsData = [];
+let lessonTemplatesData = [];
 let lessonRealtimeChannel = null;
 let lessonRealtimeRefreshTimer = null;
 let specialNotes = JSON.parse(localStorage.getItem('specialNotes') || '{}');
 let gradeStudents = JSON.parse(localStorage.getItem('gradeStudents') || '[]');
 let activeNoteDate = null;
 let confirmCallback = null;
+let loadedPriorLesson = null;
+let pendingPriorLessonSaveEvent = null;
+let lastSavedLessonPlanSignature = null;
 let selectedDupDates = [];
 let miniCalCurrentDate = new Date();
 let currentEditingLessonId = null;
@@ -370,6 +374,98 @@ function formatTimeForInput(timeVal) {
   return str;
 }
 
+function getTimeDisplayParts(timeValue) {
+  const normalized = formatTimeForInput(timeValue);
+  const match = normalized.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return { hour: '', minute: '', meridiem: 'AM' };
+  const hour24 = Number(match[1]);
+  return {
+    hour: String(hour24 % 12 || 12),
+    minute: match[2],
+    meridiem: hour24 >= 12 ? 'PM' : 'AM'
+  };
+}
+
+function formatTimeForDisplay(timeValue) {
+  const parts = getTimeDisplayParts(timeValue);
+  return parts.hour ? `${parts.hour}:${parts.minute} ${parts.meridiem}` : '';
+}
+
+function setTimeControlValue(control, timeValue) {
+  if (!control) return;
+  const parts = getTimeDisplayParts(timeValue);
+  const clockInput = control.querySelector('[data-time-clock]');
+  const meridiemSelect = control.querySelector('[data-time-meridiem]');
+  if (clockInput) clockInput.value = parts.hour ? `${parts.hour}:${parts.minute}` : '';
+  if (meridiemSelect) meridiemSelect.value = parts.meridiem;
+  control.dataset.meridiemOverridden = 'false';
+  if (control.dataset.timeTarget) {
+    const target = document.getElementById(control.dataset.timeTarget);
+    if (target) target.value = formatTimeForInput(timeValue);
+  }
+}
+
+function getTimeControlValue(control, normalizeClock = false) {
+  const clockInput = control.querySelector('[data-time-clock]');
+  const meridiemSelect = control.querySelector('[data-time-meridiem]');
+  if (!clockInput || !meridiemSelect) return '';
+
+  const rawClock = clockInput.value.trim();
+  const compactClock = rawClock.match(/^\d{3,4}$/);
+  const normalizedClock = compactClock
+    ? rawClock.padStart(4, '0').replace(/^(\d{2})(\d{2})$/, '$1:$2')
+    : rawClock;
+  const match = normalizedClock.match(/^(\d{1,2}):?(\d{1,2})?$/);
+  if (!match) return '';
+  let hour = Number(match[1]);
+  const minute = Number(match[2] || '0');
+  if (hour > 23 || minute > 59) return '';
+
+  let inferredMeridiem = 'AM';
+  if (hour === 0) {
+    hour = 12;
+  } else if (hour > 12) {
+    hour -= 12;
+    inferredMeridiem = 'PM';
+  } else if (hour === 12) {
+    inferredMeridiem = 'PM';
+  }
+
+  if (control.dataset.meridiemOverridden !== 'true') {
+    meridiemSelect.value = inferredMeridiem;
+  }
+  if (normalizeClock) clockInput.value = `${hour}:${String(minute).padStart(2, '0')}`;
+
+  const hour24 = (hour % 12) + (meridiemSelect.value === 'PM' ? 12 : 0);
+  return `${String(hour24).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function updateTimeControl(control, normalizeClock = false) {
+  const value = getTimeControlValue(control, normalizeClock);
+  if (control.dataset.timeTarget) {
+    const target = document.getElementById(control.dataset.timeTarget);
+    if (target) target.value = value;
+  }
+  if (control.dataset.slotField) {
+    const slot = currentExtraTimeSlots[Number(control.dataset.slotIndex)];
+    if (slot) slot[control.dataset.slotField] = value;
+  }
+  return value;
+}
+
+function renderTimeControlMarkup(value, field, index) {
+  const parts = getTimeDisplayParts(value);
+  const label = `Additional slot ${index + 1} ${field === 'startTime' ? 'start' : 'end'} time`;
+  return `<div data-time-control data-slot-field="${field}" data-slot-index="${index}" class="mt-1 flex min-w-0 gap-1">
+    <input type="text" inputmode="numeric" autocomplete="off" data-time-clock required value="${escapeHtml(parts.hour ? `${parts.hour}:${parts.minute}` : '')}"
+      class="min-w-0 w-full rounded border border-slate-300 p-1.5 text-sm" aria-label="${label}" placeholder="8:00">
+    <select data-time-meridiem aria-label="${label} AM or PM" class="rounded border border-slate-300 bg-white px-1.5 text-sm">
+      <option value="AM" ${parts.meridiem === 'AM' ? 'selected' : ''}>AM</option>
+      <option value="PM" ${parts.meridiem === 'PM' ? 'selected' : ''}>PM</option>
+    </select>
+  </div>`;
+}
+
 function initCalendar() {
   const calendarEl = document.getElementById('calendar');
   calendar = new FullCalendar.Calendar(calendarEl, {
@@ -424,15 +520,28 @@ function initCalendar() {
 }
 
 // Load Lessons from Supabase
+async function loadLessonTemplates() {
+  const { data, error } = await supabaseClient.from('lesson_templates').select('*');
+  if (error) return false;
+  lessonTemplatesData = data || [];
+  return true;
+}
+
 async function loadLessons({ silent = false } = {}) {
   if (!silent) updateStatus('Loading lessons...');
   try {
     const { data, error } = await supabaseClient.from('lessons').select('*');
     if (error) throw error;
     lessonsData = data || [];
+    const templatesLoaded = await loadLessonTemplates();
+    if (!templatesLoaded) console.warn('Lesson standards are unavailable. Apply the lesson_templates SQL setup to enable them.');
     discoverGradesFromLessons(lessonsData);
     renderEventsOnCalendar();
-    if (!silent) updateStatus('All changes synced');
+    if (!silent) {
+      updateStatus('All changes synced');
+      const weeklyObjectivesButton = document.getElementById('open-weekly-objectives-btn');
+      if (weeklyObjectivesButton) weeklyObjectivesButton.disabled = false;
+    }
   } catch (error) {
     console.error('loadLessons error:', error);
     updateStatus('Error loading lessons from Supabase', true);
@@ -946,28 +1055,32 @@ function parseProcedureField(raw) {
 }
 
 function parseMaterialsField(raw) {
-  if (!raw) return { textList: [], links: [], sortOrder: 1, timeSlots: [] };
+  if (!raw) return { textList: [], links: [], sortOrder: 1, timeSlots: [], isReusable: false, reusableAt: null };
   if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
     return {
       textList: Array.isArray(raw.textList) ? raw.textList : (raw.text ? [raw.text] : []),
       links: Array.isArray(raw.links) ? raw.links : [],
       sortOrder: typeof raw.sortOrder === 'number' ? raw.sortOrder : 1,
-      timeSlots: normalizeExtraTimeSlots(raw.timeSlots)
+      timeSlots: normalizeExtraTimeSlots(raw.timeSlots),
+      isReusable: raw.isReusable === true,
+      reusableAt: typeof raw.reusableAt === 'string' ? raw.reusableAt : null
     };
   }
   const parsed = safeJsonParse(raw);
   if (parsed && typeof parsed === 'object') {
     if (Array.isArray(parsed)) {
-      return { textList: parsed.map(String), links: [], sortOrder: 1, timeSlots: [] };
+      return { textList: parsed.map(String), links: [], sortOrder: 1, timeSlots: [], isReusable: false, reusableAt: null };
     }
     return {
       textList: Array.isArray(parsed.textList) ? parsed.textList : (parsed.text ? [parsed.text] : []),
       links: Array.isArray(parsed.links) ? parsed.links : [],
       sortOrder: typeof parsed.sortOrder === 'number' ? parsed.sortOrder : 1,
-      timeSlots: normalizeExtraTimeSlots(parsed.timeSlots)
+      timeSlots: normalizeExtraTimeSlots(parsed.timeSlots),
+      isReusable: parsed.isReusable === true,
+      reusableAt: typeof parsed.reusableAt === 'string' ? parsed.reusableAt : null
     };
   }
-  return { textList: [], links: [], sortOrder: 1, timeSlots: [] };
+  return { textList: [], links: [], sortOrder: 1, timeSlots: [], isReusable: false, reusableAt: null };
 }
 
 function normalizeExtraTimeSlots(slots) {
@@ -994,12 +1107,10 @@ function renderExtraTimeSlots() {
   container.innerHTML = currentExtraTimeSlots.map((slot, index) => `
     <div class="grid grid-cols-[1fr_1fr_auto] items-end gap-2 rounded-md border border-slate-200 bg-white p-2" data-extra-time-slot="${index}">
       <label class="text-[11px] font-medium text-slate-600">Start
-        <input type="time" required value="${escapeHtml(slot.startTime)}" data-slot-field="startTime" data-slot-index="${index}"
-          class="mt-1 w-full rounded border border-slate-300 p-1.5 text-sm" aria-label="Additional slot ${index + 1} start time">
+        ${renderTimeControlMarkup(slot.startTime, 'startTime', index)}
       </label>
       <label class="text-[11px] font-medium text-slate-600">End
-        <input type="time" required value="${escapeHtml(slot.endTime)}" data-slot-field="endTime" data-slot-index="${index}"
-          class="mt-1 w-full rounded border border-slate-300 p-1.5 text-sm" aria-label="Additional slot ${index + 1} end time">
+        ${renderTimeControlMarkup(slot.endTime, 'endTime', index)}
       </label>
       <button type="button" data-remove-time-slot="${index}" title="Remove time slot" aria-label="Remove additional time slot ${index + 1}"
         class="mb-0.5 rounded border border-slate-300 px-2 py-1.5 text-sm text-slate-600 hover:bg-red-50 hover:text-red-700">&times;</button>
@@ -1888,6 +1999,9 @@ function showLessonModal() {
 }
 
 function openModalForNewPlan(startIso, endIso, isAllDay = false) {
+  loadedPriorLesson = null;
+  pendingPriorLessonSaveEvent = null;
+  lastSavedLessonPlanSignature = null;
   let dateStr = startIso.split('T').at(0);
   let startTimeStr = '09:00';
   let endTimeStr = '10:00';
@@ -1907,8 +2021,8 @@ function openModalForNewPlan(startIso, endIso, isAllDay = false) {
   document.getElementById('lesson-form').reset();
   document.getElementById('lesson-id').value = 'lp_' + Date.now();
   document.getElementById('lesson-date').value = dateStr;
-  document.getElementById('lesson-start').value = startTimeStr;
-  document.getElementById('lesson-end').value = endTimeStr;
+  setTimeControlValue(document.querySelector('[data-time-target="lesson-start"]'), startTimeStr);
+  setTimeControlValue(document.querySelector('[data-time-target="lesson-end"]'), endTimeStr);
   document.getElementById('lesson-grade').value = 'general';
 
   currentObjectives = [];
@@ -1951,6 +2065,105 @@ function closePriorLessonResults() {
   if (titleInput) titleInput.setAttribute('aria-expanded', 'false');
 }
 
+function getLessonTemplateKey(title) {
+  return String(title || '').trim().toLocaleLowerCase();
+}
+
+function getLessonTemplateContent(lesson) {
+  const materials = parseMaterialsField(lesson.materials);
+  return {
+    title: String(lesson.title || '').trim(),
+    subject: lesson.subject || '',
+    objectives: parseListField(lesson.objectives),
+    procedure: parseProcedureField(lesson.procedure).map(step => ({ text: step.text, completed: false })),
+    assessment: parseListField(lesson.assessment),
+    materials: {
+      textList: materials.textList,
+      links: materials.links,
+      timeSlots: materials.timeSlots
+    }
+  };
+}
+
+function getCurrentLessonTemplateContent() {
+  return {
+    title: document.getElementById('lesson-title').value.trim(),
+    subject: document.getElementById('lesson-subject').value,
+    objectives: [...currentObjectives],
+    procedure: currentProcedure.map(step => ({ text: step.text, completed: false })),
+    assessment: [...currentAssessment],
+    materials: {
+      textList: [...currentMaterialsText],
+      links: attachedLinks.map(link => ({ ...link })),
+      timeSlots: currentExtraTimeSlots.map(slot => ({ ...slot }))
+    }
+  };
+}
+
+function getLessonTemplateSignature(template) {
+  const content = getLessonTemplateContent(template);
+  return JSON.stringify({
+    title: content.title,
+    subject: content.subject,
+    objectives: content.objectives,
+    procedure: content.procedure.map(step => step.text),
+    assessment: content.assessment,
+    materials: content.materials
+  });
+}
+
+function getAvailableLessonTemplates() {
+  const templates = new Map();
+  lessonTemplatesData.forEach(template => {
+    const key = template.title_key || getLessonTemplateKey(template.title);
+    if (key) templates.set(key, { ...template, title_key: key, isStoredTemplate: true });
+  });
+
+  const legacyLessons = [...lessonsData].sort((a, b) => {
+    const aMaterials = parseMaterialsField(a.materials);
+    const bMaterials = parseMaterialsField(b.materials);
+    if (aMaterials.isReusable !== bMaterials.isReusable) return aMaterials.isReusable ? -1 : 1;
+    if (aMaterials.isReusable) {
+      return String(bMaterials.reusableAt || '').localeCompare(String(aMaterials.reusableAt || ''));
+    }
+    return String(a.date || '').localeCompare(String(b.date || ''));
+  });
+  legacyLessons.forEach(lesson => {
+    const key = getLessonTemplateKey(lesson.title);
+    if (key && !templates.has(key)) {
+      templates.set(key, {
+        ...getLessonTemplateContent(lesson),
+        title_key: key,
+        legacySourceId: String(lesson.id),
+        isStoredTemplate: false
+      });
+    }
+  });
+  return [...templates.values()];
+}
+
+async function saveLessonTemplate(content) {
+  const titleKey = getLessonTemplateKey(content.title);
+  const template = {
+    title_key: titleKey,
+    title: content.title,
+    subject: content.subject,
+    objectives: content.objectives,
+    procedure: content.procedure,
+    assessment: content.assessment,
+    materials: content.materials,
+    updated_at: new Date().toISOString()
+  };
+  const { error } = await supabaseClient
+    .from('lesson_templates')
+    .upsert(template, { onConflict: 'title_key' });
+  if (error) throw error;
+
+  const index = lessonTemplatesData.findIndex(item => item.title_key === titleKey);
+  if (index === -1) lessonTemplatesData.push(template);
+  else lessonTemplatesData[index] = template;
+}
+
 function renderPriorLessonResults(query) {
   const results = document.getElementById('prior-lesson-results');
   const titleInput = document.getElementById('lesson-title');
@@ -1962,18 +2175,15 @@ function renderPriorLessonResults(query) {
     return;
   }
 
-  const matches = lessonsData
-    .filter(lesson => String(lesson.id) !== String(currentEditingLessonId)
-      && String(lesson.title || '').toLocaleLowerCase().includes(normalizedQuery))
-    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+  const matches = getAvailableLessonTemplates()
+    .filter(template => String(template.title || '').toLocaleLowerCase().includes(normalizedQuery))
     .slice(0, 8);
 
-  results.innerHTML = matches.map(lesson => {
-    const date = lesson.date ? String(lesson.date).split('T').at(0) : '';
-    const details = [lesson.subject, getFriendlyGradeName(lesson.grade || ''), date].filter(Boolean).join(' · ');
-    return `<button type="button" role="option" data-prior-lesson-id="${escapeHtml(String(lesson.id))}"
+  results.innerHTML = matches.map(template => {
+    const details = [template.subject, template.isStoredTemplate ? 'Standard lesson' : 'Previous plan'].filter(Boolean).join(' · ');
+    return `<button type="button" role="option" data-lesson-template-key="${escapeHtml(template.title_key)}"
       class="block w-full border-b border-slate-100 px-3 py-2 text-left last:border-b-0 hover:bg-indigo-50 focus:bg-indigo-50 focus:outline-none">
-      <span class="block text-sm font-medium text-slate-800">${escapeHtml(lesson.title || '')}</span>
+      <span class="block text-sm font-medium text-slate-800">${escapeHtml(template.title || '')}</span>
       ${details ? `<span class="block mt-0.5 text-xs text-slate-500">${escapeHtml(details)}</span>` : ''}
     </button>`;
   }).join('');
@@ -2007,12 +2217,18 @@ function usePriorLesson(lesson) {
   renderMaterialsBadges();
   renderProcedureChecklist();
   renderExtraTimeSlots();
-  renderGradeDropdown(lesson.grade || 'general');
-  updateGradeColorDisplay();
+  loadedPriorLesson = {
+    titleKey: lesson.title_key,
+    content: getLessonTemplateContent(lesson),
+    signature: getLessonTemplateSignature(lesson),
+    isStoredTemplate: lesson.isStoredTemplate === true
+  };
+  lastSavedLessonPlanSignature = loadedPriorLesson.signature;
   closePriorLessonResults();
 }
 
 function openModalForEdit(lesson) {
+  loadedPriorLesson = null;
   document.getElementById('modal-title').innerText = 'Edit Lesson Plan';
   document.getElementById('classroom-summary-box').classList.add('hidden');
 
@@ -2026,8 +2242,8 @@ function openModalForEdit(lesson) {
   document.getElementById('lesson-subject').value = lesson.subject || '';
   document.getElementById('lesson-grade').value = lesson.grade || 'general';
   document.getElementById('lesson-date').value = dateStr;
-  document.getElementById('lesson-start').value = formatTimeForInput(lesson.startTime);
-  document.getElementById('lesson-end').value = formatTimeForInput(lesson.endTime);
+  setTimeControlValue(document.querySelector('[data-time-target="lesson-start"]'), lesson.startTime);
+  setTimeControlValue(document.querySelector('[data-time-target="lesson-end"]'), lesson.endTime);
 
   currentObjectives = parseListField(lesson.objectives);
   currentAssessment = parseListField(lesson.assessment);
@@ -2063,6 +2279,17 @@ function openModalForEdit(lesson) {
   
   renderGradeDropdown(lesson.grade || 'general');
   updateGradeColorDisplay();
+  const matchingTemplate = getAvailableLessonTemplates()
+    .find(template => template.title_key === getLessonTemplateKey(lesson.title));
+  if (matchingTemplate) {
+    loadedPriorLesson = {
+      titleKey: matchingTemplate.title_key,
+      content: getLessonTemplateContent(matchingTemplate),
+      signature: getLessonTemplateSignature(matchingTemplate),
+      isStoredTemplate: matchingTemplate.isStoredTemplate === true
+    };
+  }
+  lastSavedLessonPlanSignature = getLessonTemplateSignature(getCurrentLessonTemplateContent());
 }
 
 function renderDupDatesList() {
@@ -2159,6 +2386,64 @@ function navigateAssessmentsGrid(offset) {
   renderAssessmentsGrid();
 }
 
+function getWeeklyObjectivesRange() {
+  const view = calendar.view;
+  const start = new Date(view.type === 'timeGridWeek' ? view.activeStart : calendar.getDate());
+  if (view.type !== 'timeGridWeek') {
+    const daysSinceMonday = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - daysSinceMonday);
+  }
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 5);
+  return { start, end };
+}
+
+function formatLocalDate(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function generateWeeklyObjectivesSummary() {
+  const { start, end } = getWeeklyObjectivesRange();
+  const startDate = formatLocalDate(start);
+  const endDate = new Date(end);
+  endDate.setDate(endDate.getDate() - 1);
+  const endDisplayDate = formatLocalDate(endDate);
+  const endExclusiveDate = formatLocalDate(end);
+  const groupedObjectives = new Map();
+
+  lessonsData.forEach(lesson => {
+    const lessonDate = lesson.date ? String(lesson.date).split('T').at(0) : '';
+    if (lessonDate < startDate || lessonDate >= endExclusiveDate) return;
+
+    const subject = String(lesson.subject || 'General').trim() || 'General';
+    const gradeRecord = getGradeStudentById(lesson.grade);
+    const grade = gradeRecord ? gradeRecord.name : getFriendlyGradeName(lesson.grade || 'Unassigned grade');
+    const key = `${subject.toLowerCase()}\u0000${grade.toLowerCase()}`;
+    if (!groupedObjectives.has(key)) groupedObjectives.set(key, { subject, grade, objectives: [] });
+
+    const group = groupedObjectives.get(key);
+    parseListField(lesson.objectives).forEach(objective => {
+      const text = String(objective).trim().replace(/[.!?;]+$/, '');
+      if (text && !group.objectives.some(existing => existing.toLowerCase() === text.toLowerCase())) {
+        group.objectives.push(text);
+      }
+    });
+  });
+
+  const groups = [...groupedObjectives.values()]
+    .filter(group => group.objectives.length)
+    .sort((a, b) => a.subject.localeCompare(b.subject) || a.grade.localeCompare(b.grade));
+  const lines = groups.length
+    ? groups.map(group => `Across this week's ${group.subject} lessons for ${group.grade}, students worked on the following objectives: ${group.objectives.join('; ')}.`)
+    : ['No learning objectives were entered for lessons scheduled this week.'];
+
+  document.getElementById('weekly-objectives-dates').textContent = `${startDate} to ${endDisplayDate}`;
+  document.getElementById('weekly-objectives-text').value = lines.join('\n\n');
+  document.getElementById('weekly-objectives-status').textContent = '';
+  document.getElementById('weekly-objectives-modal').classList.remove('hidden');
+}
+
 function setupEventListeners() {
   const modal = document.getElementById('lesson-modal');
   const form = document.getElementById('lesson-form');
@@ -2169,12 +2454,14 @@ function setupEventListeners() {
     currentExtraTimeSlots.push({ startTime: '', endTime: '' });
     renderExtraTimeSlots();
   });
-  document.getElementById('extra-time-slots-container').addEventListener('input', (event) => {
-    const input = event.target.closest('[data-slot-field]');
-    if (!input) return;
-    const slot = currentExtraTimeSlots[Number(input.dataset.slotIndex)];
-    if (slot) slot[input.dataset.slotField] = input.value;
-  });
+  const updateTimeControlFromEvent = (event) => {
+    const control = event.target.closest('[data-time-control]');
+    if (!control) return;
+    if (event.target.matches('[data-time-meridiem]')) control.dataset.meridiemOverridden = 'true';
+    updateTimeControl(control, event.type === 'change' && event.target.matches('[data-time-clock]'));
+  };
+  modal.addEventListener('input', updateTimeControlFromEvent);
+  modal.addEventListener('change', updateTimeControlFromEvent);
   document.getElementById('extra-time-slots-container').addEventListener('click', (event) => {
     const button = event.target.closest('[data-remove-time-slot]');
     if (!button) return;
@@ -2183,12 +2470,16 @@ function setupEventListeners() {
   });
 
   titleInput.addEventListener('input', () => renderPriorLessonResults(titleInput.value));
-  titleInput.addEventListener('focus', () => renderPriorLessonResults(titleInput.value));
+  titleInput.addEventListener('focus', async () => {
+    await loadLessonTemplates();
+    renderPriorLessonResults(titleInput.value);
+  });
   priorLessonResults.addEventListener('click', (event) => {
-    const option = event.target.closest('[data-prior-lesson-id]');
+    const option = event.target.closest('[data-lesson-template-key]');
     if (!option) return;
-    const lesson = lessonsData.find(item => String(item.id) === option.dataset.priorLessonId);
-    usePriorLesson(lesson);
+    const template = getAvailableLessonTemplates()
+      .find(item => item.title_key === option.dataset.lessonTemplateKey);
+    usePriorLesson(template);
   });
   document.addEventListener('click', (event) => {
     if (!titleInput.parentElement.contains(event.target)) closePriorLessonResults();
@@ -2413,7 +2704,11 @@ function setupEventListeners() {
       objectives: currentObjectives,
       procedure: currentProcedure,
       assessment: currentAssessment,
-      materials: { textList: currentMaterialsText, links: attachedLinks, timeSlots: currentExtraTimeSlots },
+      materials: {
+        textList: currentMaterialsText,
+        links: attachedLinks,
+        timeSlots: currentExtraTimeSlots
+      },
       status: 'Scheduled'
     };
 
@@ -2498,6 +2793,7 @@ let pendingSavePayload = null;
   form.onsubmit = async (e) => {
     e.preventDefault();
     commitPendingInputs();
+    modal.querySelectorAll('[data-time-control]').forEach(control => updateTimeControl(control, true));
 
     const startTime = document.getElementById('lesson-start').value;
     const endTime = document.getElementById('lesson-end').value;
@@ -2510,8 +2806,8 @@ let pendingSavePayload = null;
 
     const outsideSchoolHours = timeSlots.find(slot => getTimeMinuteNumber(slot.startTime) < 420 || getTimeMinuteNumber(slot.endTime) > 900);
     if (outsideSchoolHours) {
-      document.getElementById('time-warning-start').innerText = outsideSchoolHours.startTime;
-      document.getElementById('time-warning-end').innerText = outsideSchoolHours.endTime;
+      document.getElementById('time-warning-start').innerText = formatTimeForDisplay(outsideSchoolHours.startTime);
+      document.getElementById('time-warning-end').innerText = formatTimeForDisplay(outsideSchoolHours.endTime);
       pendingSaveEvent = e;
       document.getElementById('time-warning-modal').classList.remove('hidden');
       return;
@@ -2521,7 +2817,51 @@ let pendingSavePayload = null;
     await performSave(e);
   };
 
-  async function performSave(e) {
+  async function resolvePriorLessonSave(makeStandard) {
+    const event = pendingPriorLessonSaveEvent;
+    pendingPriorLessonSaveEvent = null;
+    document.getElementById('loaded-lesson-choice-modal').classList.add('hidden');
+    if (event) await performSave(event, makeStandard, true);
+  }
+
+  document.getElementById('loaded-lesson-choice-overwrite').onclick = () => resolvePriorLessonSave(true);
+  document.getElementById('loaded-lesson-choice-plan-only').onclick = () => resolvePriorLessonSave(false);
+  document.getElementById('loaded-lesson-choice-cancel').onclick = () => {
+    pendingPriorLessonSaveEvent = null;
+    document.getElementById('loaded-lesson-choice-modal').classList.add('hidden');
+  };
+
+  async function performSave(e, makeStandard = false, choiceResolved = false) {
+    const currentTemplate = getCurrentLessonTemplateContent();
+    const currentSignature = getLessonTemplateSignature(currentTemplate);
+    const titleKey = getLessonTemplateKey(currentTemplate.title);
+    const matchingTemplate = getAvailableLessonTemplates()
+      .find(template => template.title_key === titleKey);
+    const comparisonTemplate = loadedPriorLesson?.titleKey === titleKey
+      ? loadedPriorLesson
+      : matchingTemplate ? {
+        titleKey,
+        content: getLessonTemplateContent(matchingTemplate),
+        signature: getLessonTemplateSignature(matchingTemplate),
+        isStoredTemplate: matchingTemplate.isStoredTemplate === true
+      } : null;
+
+    const planBaselineSignature = lastSavedLessonPlanSignature
+      || (comparisonTemplate && comparisonTemplate.signature)
+      || currentSignature;
+    if (!choiceResolved && comparisonTemplate
+      && currentSignature !== planBaselineSignature
+      && currentSignature !== comparisonTemplate.signature) {
+      pendingPriorLessonSaveEvent = e;
+      loadedPriorLesson = comparisonTemplate;
+      document.getElementById('loaded-lesson-choice-title').textContent = `Change the standard for "${currentTemplate.title}"?`;
+      document.getElementById('loaded-lesson-choice-message').textContent = 'Make this the standard version pre-loaded for lessons with this title, or save this as a one-time plan?';
+      document.getElementById('loaded-lesson-choice-overwrite').textContent = 'Make this the standard';
+      document.getElementById('loaded-lesson-choice-plan-only').textContent = 'Save as one-time plan';
+      document.getElementById('loaded-lesson-choice-modal').classList.remove('hidden');
+      return;
+    }
+
     const isSaveAndClose = e.submitter ? e.submitter.id === 'save-close-btn' : true;
     const currentSortOrder = getLessonSortOrder(lessonsData.find(l => String(l.id) === String(document.getElementById('lesson-id').value)) || {});
 
@@ -2536,7 +2876,12 @@ let pendingSavePayload = null;
       objectives: currentObjectives,
       procedure: currentProcedure,
       assessment: currentAssessment,
-      materials: { textList: currentMaterialsText, links: attachedLinks, sortOrder: currentSortOrder, timeSlots: currentExtraTimeSlots },
+      materials: {
+        textList: currentMaterialsText,
+        links: attachedLinks,
+        sortOrder: currentSortOrder,
+        timeSlots: currentExtraTimeSlots
+      },
       status: 'Scheduled'
     };
 
@@ -2550,9 +2895,38 @@ let pendingSavePayload = null;
       const { error } = await supabaseClient.from('lessons').upsert(payload);
       if (error) throw error;
 
+      let templateSaveError = null;
+      const standardToPersist = makeStandard || !comparisonTemplate
+        ? currentTemplate
+        : !comparisonTemplate.isStoredTemplate ? comparisonTemplate.content : null;
+      if (standardToPersist) {
+        try {
+          await saveLessonTemplate(standardToPersist);
+          if (comparisonTemplate && standardToPersist === comparisonTemplate.content) {
+            comparisonTemplate.isStoredTemplate = true;
+          }
+        } catch (error) {
+          templateSaveError = error;
+          console.error('Lesson plan saved, but its standard could not be saved:', error);
+        }
+      }
+
+      if (makeStandard || !comparisonTemplate) {
+        loadedPriorLesson = {
+          titleKey,
+          content: currentTemplate,
+          signature: currentSignature,
+          isStoredTemplate: !templateSaveError
+        };
+      } else {
+        loadedPriorLesson = comparisonTemplate;
+      }
+      lastSavedLessonPlanSignature = currentSignature;
       await loadLessons();
 
-      if (!isSaveAndClose) {
+      if (templateSaveError) {
+        updateStatus('Plan saved, but its standard was not saved. Check the lesson_templates setup.', true);
+      } else if (!isSaveAndClose) {
         updateStatus('Lesson saved successfully');
       }
     } catch (err) {
@@ -2629,6 +3003,29 @@ let pendingSavePayload = null;
   // Daily Assignments Grid Modal
   const openAssessBtn = document.getElementById('open-assessments-grid-btn');
   if (openAssessBtn) openAssessBtn.onclick = () => openAssessmentsGridModal();
+
+  const openWeeklyObjectivesBtn = document.getElementById('open-weekly-objectives-btn');
+  if (openWeeklyObjectivesBtn) openWeeklyObjectivesBtn.onclick = generateWeeklyObjectivesSummary;
+
+  const closeWeeklyObjectivesBtn = document.getElementById('close-weekly-objectives-modal');
+  if (closeWeeklyObjectivesBtn) {
+    closeWeeklyObjectivesBtn.onclick = () => document.getElementById('weekly-objectives-modal').classList.add('hidden');
+  }
+
+  const copyWeeklyObjectivesBtn = document.getElementById('copy-weekly-objectives-btn');
+  if (copyWeeklyObjectivesBtn) {
+    copyWeeklyObjectivesBtn.onclick = async () => {
+      const textArea = document.getElementById('weekly-objectives-text');
+      const status = document.getElementById('weekly-objectives-status');
+      try {
+        await navigator.clipboard.writeText(textArea.value);
+        status.textContent = 'Copied to clipboard.';
+      } catch (error) {
+        textArea.select();
+        status.textContent = 'Select and copy the summary above.';
+      }
+    };
+  }
 
   const closeAssessModal = document.getElementById('close-assessments-modal');
   if (closeAssessModal) {
