@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.15] - 2026-12-18
+
+### Added
+- **Reusable Lesson Standards**: Maintain one grade-independent standard per lesson title, with a choice to update the standard or save a one-time plan.
+- **Weekly Learning Objectives**: Generate a copy-ready objectives summary for the displayed school week.
+- **Lesson Search and Split Scheduling**: Search prior lessons by title and schedule lessons across separate plans.
+
+### Improved
+- **Time Entry**: Added explicit AM/PM controls, school-hours defaults, and compact time entry such as `945` for 9:45.
+
 ## [2.1.14] - 2026-12-07
 
 ### Added

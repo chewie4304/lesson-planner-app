@@ -5,7 +5,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // App Version Configuration & GitHub Dynamic Tag Fetcher
-const APP_VERSION = 'v2.1.14';
+const APP_VERSION = 'v2.1.15';
 
 async function loadAppVersion() {
   const versionEl = document.getElementById('app-version');
